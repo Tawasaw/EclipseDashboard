@@ -21,20 +21,67 @@ function setup(message=''){
  $('failure').textContent=message;$('status').textContent='Offline';
  $('video').removeAttribute('src');notify('');
 }
-$('disconnect').onclick=async()=>{await invoke('disconnect');setup();};
+
+function connectionEnded(message) {
+ if ($('live').hidden || !fields.length) {
+   setup(message + '. Check robot Wi-Fi and initialize the diagnostics OpMode, then reconnect.');
+   return;
+ }
+ active=false;
+ session++;
+ const preview=$('lastPreview');
+ capturePreview();
+ $('video').hidden=true;
+ $('video').removeAttribute('src');
+ preview.hidden=!preview.width;
+ $('cameraMsg').hidden=!preview.hidden;
+ $('cameraMsg').textContent='No camera frame available';
+ $('recording').textContent='';
+ $('workspace').inert=true;
+ $('live').classList.add('disconnected');
+ $('status').textContent=$('status').title='Disconnected · '+message;
+ $('reconnect').hidden=false;
+ $('reconnect').disabled=false;
+ $('disconnect').textContent='Back to connection';
+ notify('');
+}
+
+$('disconnect').onclick=async()=>{
+ setup();
+ await invoke('disconnect').catch(notify);
+};
+$('reconnect').onclick=()=>$('connection').requestSubmit();
 $('connection').onsubmit=async e=>{
- e.preventDefault(); const id=++session;const host=$('host').value.trim(),port=Number($('port').value);
+ e.preventDefault();
+ const id=++session;
+ const host=$('host').value.trim(),port=Number($('port').value);
+ const reconnecting=$('live').classList.contains('disconnected') && !$('live').hidden;
+ if(reconnecting){
+   $('reconnect').disabled=true;
+   $('status').textContent='Reconnecting…';
+   $('status').title='';
+ }
+ const start=()=>startLive(host,port);
  try{
- await invoke('connect',{host,port});if(id!==session)return;
- active=true;remembered=false;fields=[];history=[];latest=[];groups=[];layout=null;controls=[];
+   await invoke('connect',{host,port});if(id!==session)return;
+   active=true;
+   if(!reconnecting)start();
+   await poll(id,reconnecting ? start : null);
+ }catch(err){if(id===session)connectionEnded(String(err));}
+};
+
+function startLive(host,port){
+ remembered=false;fields=[];history=[];latest=[];groups=[];layout=null;controls=[];
  lastSample=0;found=new Set();settingsKey='';recordOn=false;runPath='';
  charts.clear();$('chartGrid').replaceChildren();$('emptyGraphs').hidden=false;$('resetLayout').hidden=true;$('layoutInfo').hidden=true;$('layoutInfo').textContent='';
  $('setup').hidden=true;$('live').hidden=false;$('address').textContent=host+' · port '+port;
+ $('live').classList.remove('disconnected');$('workspace').inert=false;
+ $('reconnect').hidden=true;$('disconnect').textContent='Disconnect';
+ $('status').title='';
  $('status').textContent='Connecting';$('requestedRate').hidden=true;$('csv').textContent='Waiting for a run';notify('');$('signals').open=false;window.scrollTo(0,0);
+ $('lastPreview').hidden=true;$('lastPreview').width=0;$('recording').textContent='';$('record').textContent='Record raw video';
  robotGraphs=null;cameraPort=null;$('video').hidden=true;showCamera();showSettings();$('retry').disabled=true;$('record').disabled=true;
- await poll(id);
- }catch(err){if(id===session)setup(String(err));}
-};
+}
 function autoGroups(){
  const map=new Map();
  for(const [i,[name,type,unit]] of fields.entries()){
@@ -168,13 +215,15 @@ function refreshGroups() {
 }
 $('file').onchange=async e=>{
  const file=e.target.files[0];if(!file)return;
+ const id=session;
  try{
  const data=JSON.parse(await file.text());
+ if(id!==session)return;
  const graphs=data.groups?Object.entries(data.groups).filter(([,g])=>g.graph!==false).map(([id,g])=>({title:g.title||id,series:Object.keys(g.fields)})):data.graphs;
  if(!Array.isArray(graphs)||!graphs.length||graphs.some(g=>typeof g.title!=='string'||!Array.isArray(g.series)||!g.series.every(n=>typeof n==='string')))throw Error('This file has no valid graph layout.');
  layout=graphs;refreshGroups();draw();$('resetLayout').hidden=false;
  $('layoutInfo').hidden=false;$('layoutInfo').textContent=file.name+(charts.size?'':' · No matching numeric signals');notify('');
- }catch(err){notify(err.message);}finally{e.target.value='';}
+ }catch(err){if(id===session)notify(err.message);}finally{e.target.value='';}
 };
 $('resetLayout').onclick=()=>{layout=null;refreshGroups();draw();$('layoutInfo').hidden=true;$('layoutInfo').textContent='';$('resetLayout').hidden=true;};
 function draw() {
@@ -227,7 +276,16 @@ function showSettings(){
  const l=element('label',label(name)+' ('+min+' to '+max+')');const input=document.createElement('input');
  input.type='number';input.step='any';input.min=min;input.max=max;input.required=true;l.append(input);
  const button=element('button','Apply'),msg=element('span','');row.append(l,button,msg);
- row.onsubmit=async e=>{e.preventDefault();button.disabled=true;try{await invoke('apply_setting',{name,value:Number(input.value)});msg.textContent='Applied';}catch(err){msg.textContent=String(err);}finally{button.disabled=false;}};
+ row.onsubmit=async e=>{
+   e.preventDefault();
+   const id=session;
+   button.disabled=true;
+   try{
+     await invoke('apply_setting',{name,value:Number(input.value)});
+     if(id===session)msg.textContent='Applied';
+   }catch(err){if(id===session)msg.textContent=String(err);}
+   finally{if(id===session)button.disabled=false;}
+ };
  return row;}));
  if(!controls.length)$('settings').textContent='This OpMode has no writable settings.';
 }
@@ -240,14 +298,44 @@ function showCamera(){
  const valid=value('ll_valid'),age=value('ll_staleness_ms');
  $('vision').textContent=[value('ll_connected')==='1'?'Camera connected':'',valid==='1'?'Target detected':valid==='0'?'No valid target':'',valid==='1'&&value('ll_fiducial_id')?'Tag '+value('ll_fiducial_id'):'',valid==='1'?'Offset X '+(value('ll_tx')||'—')+' · Y '+(value('ll_ty')||'—'):'',age!==''&&+age>=0?'Result age '+age+' ms':''].filter(Boolean).join('  ·  ');
 }
+function capturePreview(){
+ const video=$('video'),preview=$('lastPreview');
+ if(video.hidden || !video.naturalWidth)return;
+ const resized=preview.width!==video.naturalWidth || preview.height!==video.naturalHeight;
+ if(resized){
+   preview.width=video.naturalWidth;
+   preview.height=video.naturalHeight;
+ }
+ try{preview.getContext('2d').drawImage(video,0,0);}
+ catch{if(resized)preview.width=0;}
+}
 $('retry').onclick=()=>{$('video').src='http://'+$('host').value.trim() + ':' + cameraPort + '/?retry='+Date.now();showCamera();};
 $('openLimelight').onclick=()=>invoke('open_limelight_web_ui').then(()=>notify('')).catch(notify);
-$('record').onclick=async()=>{try{await invoke('record',{enabled:!recordOn});recordOn=!recordOn;notify('');}catch(e){notify(e);}};
+$('record').onclick=async()=>{
+ const id=session;
+ const enabled=!recordOn;
+ try{
+   await invoke('record',{enabled});
+   if(id===session){recordOn=enabled;notify('');}
+ }catch(e){if(id===session)notify(e);}
+};
 $('logs').onclick=()=>invoke('open_runs').catch(notify);
-async function poll(id){
+async function poll(id,start){
  while(active&&id===session){
  const f=await invoke('poll');if(id!==session)return;
- if(f.status.startsWith('Connection ended')){setup(f.status+'. Check robot Wi-Fi and initialize the diagnostics OpMode, then reconnect.');return;}
+ const ended=f.status.startsWith('Connection ended');
+ if(ended && (start || !f.fields.length)){
+   connectionEnded(f.status.replace(/^Connection ended · /,''));
+   return;
+ }
+ if(start){
+   if(!f.fields.length){
+     await new Promise(resolve=>setTimeout(resolve,200));
+     continue;
+   }
+   start();
+   start=null;
+ }
  const newCatalog = fields.length === 0 && f.fields.length > 0;
  fields=f.fields;controls=f.controls;showSettings();
  const rate = $('requestedRate');
@@ -256,7 +344,7 @@ async function poll(id){
  if(fields.length&&!remembered){robotGraphs=f.graphs;
  cameraPort=f.camera?.preview_port;
  $('retry').disabled=!cameraPort;$('record').disabled=!f.camera?.record_port;
- if(cameraPort)$('retry').click();
+ if(cameraPort&&!ended)$('retry').click();
  save('robotIP',$('host').value.trim());save('port',$('port').value);remembered=true;}
  const oldSize=found.size;
  if(f.log!==runPath){runPath=f.log;history=[];found.clear();}
@@ -269,7 +357,9 @@ async function poll(id){
  $('record').textContent=recordOn?'Stop recording':'Record raw video';
  if(f.rows.length || newCatalog)draw();
  if($('signals').open && (f.rows.length || newCatalog))showSignals();
+ if(ended){connectionEnded(f.status.replace(/^Connection ended · /,''));return;}
  showCamera();
+ capturePreview();
  await new Promise(resolve=>setTimeout(resolve,200));
  }
 }

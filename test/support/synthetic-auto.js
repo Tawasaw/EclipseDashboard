@@ -1,0 +1,111 @@
+'use strict';
+// Builds a small synthetic match log (an Auto that drives, shoots and parks) for the reader tests and
+// for trying the field replay: real logs so far have no valid pose.
+//
+//   node test/support/synthetic-auto.js test/data/synthetic-auto.wpilog
+const {WpiLogWriter} = require('./wpilog-writer');
+
+const M = 0.0254;            // meters per inch; poses are stored in meters like diaglib's MatchLog
+const RUN_AT = 2, STOP_AT = 32, DT = 0.04;
+// Waypoints in the Pedro frame (inches, degrees): [time s, x, y, heading].
+const ROUTE = [
+  [2, 56, 8, 90], [6, 56, 60, 90], [8, 60, 84, 135], [12, 60, 84, 135],
+  [16, 24, 36, 180], [18, 14, 36, 180], [22, 60, 84, 135], [26, 60, 84, 135], [30, 38, 33, 90], [32, 38, 33, 90],
+];
+const NAN_FROM = 14.0, NAN_TO = 14.6;     // pose rejected for a moment (a gap on the field)
+
+function poseAt(t) {
+  if (t <= ROUTE[0][0]) return ROUTE[0].slice(1);
+  for (let i = 1; i < ROUTE.length; i++) {
+    const [t1, x1, y1, h1] = ROUTE[i], [t0, x0, y0, h0] = ROUTE[i - 1];
+    if (t <= t1) {
+      const u = (t - t0) / (t1 - t0), s = u * u * (3 - 2 * u);
+      return [x0 + (x1 - x0) * s, y0 + (y1 - y0) * s, h0 + (h1 - h0) * s];
+    }
+  }
+  return ROUTE.at(-1).slice(1);
+}
+
+function build() {
+  const info = {diaglib: '1.0.0-test', opMode: 'Synthetic Auto', started: '2026-12-20T18:00:00.000+0000',
+    alliance: 'RED', build: 'synthetic', git: '0000000', tree: 'clean', program: 'EclipseDashboard test'};
+  const w = new WpiLogWriter(JSON.stringify(info));
+  const us = s => Math.round(s * 1e6);
+  const meta = (unit, policy) => JSON.stringify({unit, policy});
+  for (const [k, v] of Object.entries(info)) w.string(w.start('/Metadata/' + k, 'string', '', 0), v, 0);
+  const events = w.start('/Events', 'string', meta('', 'on change'), 0);
+  const phase = w.start('/Robot/Phase', 'string', meta('', 'on change'), 0);
+  const loop = w.start('/Robot/LoopMs', 'double', meta('ms', 'every loop'), 0);
+  const battery = w.start('/Robot/BatteryV', 'double', meta('V', 'on change'), 0);
+  w.poseSchemas(0);
+  const robot = w.start('/Odometry/Robot', 'struct:Pose2d', meta('m', 'every loop'), 0);
+  const trusted = w.start('/Odometry/Trusted', 'boolean', meta('', 'on change'), 0);
+  const target = w.start('/Auto/Target', 'struct:Pose2d', meta('m', 'on change'), 0);
+  const step = w.start('/Auto/Step', 'int64', meta('', 'on change'), 0);
+  const rpmTarget = w.start('/Shot/RpmTarget', 'double', meta('rpm', 'every loop'), 0);
+  const rpmActual = w.start('/Shot/RpmActual', 'double', meta('rpm', 'every loop'), 0);
+  const purple = w.start('/Shot/Purple', 'boolean', meta('', 'on change'), 0);
+  const feed = w.start('/Shot/FeedPhase', 'string', meta('', 'on change'), 0);
+
+  w.string(phase, 'INIT', 0);
+  w.string(events, 'PinpointInit: status=READY', us(0.1));
+  w.double(battery, 13.1, us(0.1));
+  let seed = 1;
+  const noise = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  let rpm = 0, lastStep = -1, lastTarget = '', lastPurple = null, lastFeed = '', lastTrusted = null;
+  for (let t = 0; t <= STOP_AT + 1e-9; t += DT) {
+    t = Math.round(t * 1000) / 1000;
+    const time = us(t);
+    if (Math.abs(t - RUN_AT) < 1e-9) { w.string(phase, 'RUN', time); w.string(events, 'START', time); }
+    w.double(loop, 18 + 6 * noise(), time);
+    const rejected = t >= NAN_FROM && t < NAN_TO;
+    const [x, y, h] = poseAt(t);
+    if (rejected) w.pose(robot, NaN, NaN, NaN, time);
+    else w.pose(robot, x * M, y * M, h * Math.PI / 180, time);
+    if (lastTrusted !== !rejected) {
+      w.boolean(trusted, !rejected, time);
+      if (rejected) w.string(events, 'Fault: Pinpoint FAULT_BAD_READ, pose rejected', time);
+      lastTrusted = !rejected;
+    }
+    if (t >= RUN_AT) {
+      const k = Math.max(1, ROUTE.findIndex(([tw]) => tw >= t));
+      if (k !== lastStep) {
+        w.int64(step, k, time);
+        w.string(events, 'Auto: step ' + k, time);
+        lastStep = k;
+      }
+      const [, tx, ty, th] = ROUTE[k];
+      const key = [tx, ty, th].join();
+      if (key !== lastTarget) { w.pose(target, tx * M, ty * M, th * Math.PI / 180, time); lastTarget = key; }
+    }
+    const shooting = (t >= 8 && t < 12) || (t >= 22 && t < 26);
+    const goal = t >= RUN_AT ? 4500 : 0;
+    rpm += (goal - rpm) * (1 - Math.exp(-DT / 1.13)) - (shooting && t % 1 < 0.2 ? 30 : 0);
+    w.double(rpmTarget, goal, time);
+    w.double(rpmActual, rpm, time);
+    const p = shooting && Math.abs(goal - rpm) < 150;
+    if (p !== lastPurple) { w.boolean(purple, p, time); lastPurple = p; }
+    const f = !shooting ? 'IDLE' : t % 1 < 0.2 ? 'FEEDING' : 'SPINNING_UP';
+    if (f !== lastFeed) {
+      w.string(feed, f, time);
+      if (f === 'FEEDING') w.string(events, 'Shot: fired', time);
+      lastFeed = f;
+    }
+  }
+  const end = us(STOP_AT);
+  w.string(phase, 'STOP', end);
+  for (const [name, value] of [['Values', 6000], ['Dropped', 0], ['QueuePeak', 12]])
+    w.int64(w.start('/Logger/' + name, 'int64', '', end), value, end);
+  w.double(w.start('/Logger/PushNs', 'double', meta('ns', 'on change'), end), 2500, end);
+  w.string(events, 'STOP: 6000 values, 0 dropped, queue peak 12, 2500 ns per value', end);
+  return w.bytes();
+}
+
+module.exports = {build, poseAt, ROUTE, RUN_AT, STOP_AT, NAN_FROM, NAN_TO, DT};
+
+if (require.main === module) {
+  const out = process.argv[2];
+  if (!out) { console.error('usage: node test/support/synthetic-auto.js <out.wpilog>'); process.exit(1); }
+  require('node:fs').writeFileSync(out, build());
+  console.log('wrote', out);
+}

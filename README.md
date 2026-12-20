@@ -1,4 +1,4 @@
-# EclipseDashboard 0.2.3
+# EclipseDashboard 0.3.0
 
 EclipseDashboard is a lightweight desktop diagnostics app built by FTC Team 30618 Eclipse. Connect to a robot running [DiagServer 0.3.0](https://github.com/Tawasaw/DiagServer) to load its graphs and tuning controls automatically.
 
@@ -6,6 +6,7 @@ EclipseDashboard is a lightweight desktop diagnostics app built by FTC Team 3061
 - Live plotting for robot variables and telemetry 
 - Live tuning for robot variables
 - Logging and data storage for offline data analysis
+- Replay of the robot’s match logs (`.wpilog`): the pose on the field, an events timeline and graphs
 - Real-time streaming and recording of Limelight camera and metrics
 - Live access to Limelight configuration
 
@@ -52,12 +53,32 @@ implementation 'com.eclipse30618.ftc:diaglib:0.3.0'
 
 Logging starts when the laptop receives its first telemetry sample. Click **Open runs folder** to find the CSV in `Documents/EclipseDashboard/Runs/`. Each row includes the laptop arrival time (`host_ts_ms`) and the subscribed robot fields. Open it in a spreadsheet to review the run.
 
-A change in `run_id` starts a new CSV. If the OpMode omits a numeric run ID, the filename uses `session`. A CSV and a video from the same run share a filename prefix, for example:
+The CSV is for spreadsheets; the replay opens the robot’s own match logs instead (see below). A change in `run_id` starts a new CSV. If the OpMode omits a numeric run ID, the filename uses `session`. A CSV and a video from the same run share a filename prefix, for example:
 
 ```text
 diag_1793259000_1793259000123_1.csv
 diag_1793259000_1793259000123_1.1793259001456.mkv
 ```
+
+## Match log replay
+
+The robot writes one match log per run with diaglib’s `MatchLog` (diaglib 1.0): a `.wpilog` file, the WPILib format that AdvantageScope also opens, from INIT to STOP. The file is forced to storage every second, so a power cut still leaves a readable log.
+
+1. **Copy the logs from the robot.** Connect the Control Hub by USB (or `adb connect` over Wi-Fi) and run `adb pull /sdcard/FIRST/diaglib/logs`. Files are named `yyyy_MM_dd__HH_mm_ss__<OpMode>.wpilog`. A logs panel that downloads them over Wi-Fi comes in a later release.
+2. **Open them.** Choose **Open match logs…** on the connection screen and select one or more files. With several, pick the run from the list in the top bar; **Open more…** adds files.
+3. **Replay.** Press **Play** (Space also works), choose a speed, or drag the slider. Click anywhere on the phase and event strip, on an event, or on a graph to jump to that time.
+
+| Panel | What it shows |
+| --- | --- |
+| **Field** | `/Odometry/Robot` on the 141.5 in field (Pedro frame, origin in the red audience corner, converted from the log’s meters to inches): the path so far, the robot outline and heading, and `/Auto/Target` in purple when the log has it. NaN poses leave gaps; a log without a valid pose says so. |
+| **Events** | Every `/Events` entry with its time. Filter by text or show faults only. The strip above the panels shows the phases from `/Robot/Phase` (INIT, RUN, STOP) and a tick per event. |
+| **Run** | The run information from the file header (OpMode, alliance, build, git, tree, start time, diaglib) and the logger’s STOP summary (`/Logger/*`: values, dropped, queue peak, cost per value). A log cut off by a power cut opens up to its last whole record, with a note. |
+| **Graphs** | One chart per channel group by default (`/Shot/RpmTarget` goes to **Shot**). Numbers are lines; booleans and text are bands under them. Show the whole run or the last 15 or 60 seconds before the cursor. Click a legend entry to hide a curve. |
+| **All channels** | Every channel with its type, the value at the cursor, the unit and the number of samples. |
+
+**Regrouping graphs.** Any channel can go on any chart: use **Add channel…** on a chart, **×** on a legend entry to remove it, **New chart**, the arrows to reorder, the size buttons, and the title field. The layout is saved per OpMode on this computer and keyed by channel name, so it comes back with the next log of that OpMode. Channels the layout has not seen yet join the chart named after their group. **Reset to groups** goes back to the default.
+
+The match CSV replay of earlier versions is gone: open the robot’s `.wpilog` files instead.
 
 ## Limelight preview and recording
 
@@ -75,12 +96,15 @@ npm ci
 npm run dev
 ```
 
-Run the protocol tests and build a native installer with:
+Run the tests and build a native installer with:
 
 ```sh
+npm test                                              # match log reader and replay (Node's test runner)
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 npm run build
 ```
+
+`npm test` reads diaglib’s golden file (`test/data/all-types.wpilog`), every cut-off copy of it, a cut-off robot log and a synthetic Auto with a moving pose (`test/data/synthetic-auto.wpilog`, made by `node test/support/synthetic-auto.js test/data/synthetic-auto.wpilog`; open it in the app to try the field replay). Set `WPILOG_REAL` to a folder with full robot logs to test those too.
 
 Local bundles appear under `src-tauri/target/release/bundle/`. GitHub Actions runs the tests and builds installers on all three platforms for pushes to main, pull requests, and manual runs. [CI workflow](.github/workflows/build.yml)
 
@@ -88,6 +112,10 @@ Local bundles appear under `src-tauri/target/release/bundle/`. GitHub Actions ru
 
 ```text
 web/                        Desktop interface
+web/wpilog.js               WPILOG reader (no dependencies)
+web/replay-model.js         Replay layout, events, phases and poses
+web/replay.js               Match log replay page
+test/                       Reader and replay tests, test data, a test-only WPILOG writer
 src-tauri/src/main.rs       Robot connection, CSV logging, and video recording
 src-tauri/icons/            App icon source and platform icons
 docs/                       Connection screenshot and demo recording

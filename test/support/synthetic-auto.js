@@ -1,8 +1,12 @@
 'use strict';
-// Builds a small synthetic match log (an Auto that drives, shoots and parks) for the reader tests and
-// for trying the field replay: real logs so far have no valid pose.
+// Builds small synthetic match logs (an Auto that drives, shoots and parks) for the reader tests and for
+// trying the field replay. Variants (build(options)):
+//   synthetic-auto.wpilog    the field pose only (as before the robot wrote its size)
+//   synthetic-helios.wpilog  + the robot.* run information (Helios outline) and the raw Pinpoint channels
+//   synthetic-local.wpilog   the same drive with no field pose (all NaN), like a TeleOp started without one:
+//                            only /Pinpoint/Raw* shows where it went (the replay's local path view)
 //
-//   node test/support/synthetic-auto.js test/data/synthetic-auto.wpilog
+//   node test/support/synthetic-auto.js test/data
 const {WpiLogWriter} = require('./wpilog-writer');
 
 const M = 0.0254;            // meters per inch; poses are stored in meters like diaglib's MatchLog
@@ -13,6 +17,14 @@ const ROUTE = [
   [16, 24, 36, 180], [18, 14, 36, 180], [22, 60, 84, 135], [26, 60, 84, 135], [30, 38, 33, 90], [32, 38, 33, 90],
 ];
 const NAN_FROM = 14.0, NAN_TO = 14.6;     // pose rejected for a moment (a gap on the field)
+// The robot.* run information Helios writes (inches from the pose point, around the logged heading).
+const HELIOS_INFO = {'robot.name': 'Helios', 'robot.aheadIn': '6.61', 'robot.behindIn': '9.39', 'robot.leftIn': '7.52',
+  'robot.rightIn': '6.69'};
+const VARIANTS = {
+  'synthetic-auto.wpilog': {},
+  'synthetic-helios.wpilog': {robot: true, raw: true},
+  'synthetic-local.wpilog': {robot: true, raw: true, fieldPose: false},
+};
 
 function poseAt(t) {
   if (t <= ROUTE[0][0]) return ROUTE[0].slice(1);
@@ -26,9 +38,23 @@ function poseAt(t) {
   return ROUTE.at(-1).slice(1);
 }
 
-function build() {
-  const info = {diaglib: '1.0.0-test', opMode: 'Synthetic Auto', started: '2026-12-20T18:00:00.000+0000',
-    alliance: 'RED', build: 'synthetic', git: '0000000', tree: 'clean', program: 'EclipseDashboard test'};
+/**
+ * The Pinpoint's own reading at t: the field pose relative to the start (zeroed at INIT) in the robot's
+ * starting frame, +x along the starting heading, +y left, heading CCW, in (-180, 180].
+ */
+function rawAt(t) {
+  const [x0, y0, h0] = poseAt(0), [x, y, h] = poseAt(t);
+  const a = h0 * Math.PI / 180, dx = x - x0, dy = y - y0;
+  let heading = (h - h0) % 360;
+  if (heading > 180) heading -= 360;
+  if (heading <= -180) heading += 360;
+  return [Math.cos(a) * dx + Math.sin(a) * dy, -Math.sin(a) * dx + Math.cos(a) * dy, heading];
+}
+
+function build({robot: withRobot = false, raw: withRaw = false, fieldPose = true} = {}) {
+  const info = {diaglib: '1.0.0-test', opMode: fieldPose ? 'Synthetic Auto' : 'Synthetic TeleOp', started: '2026-12-20T18:00:00.000+0000',
+    alliance: 'RED', build: 'synthetic', git: '0000000', tree: 'clean', program: 'EclipseDashboard test',
+    ...(withRobot ? HELIOS_INFO : {})};
   const w = new WpiLogWriter(JSON.stringify(info));
   const us = s => Math.round(s * 1e6);
   const meta = (unit, policy) => JSON.stringify({unit, policy});
@@ -40,6 +66,8 @@ function build() {
   w.poseSchemas(0);
   const robot = w.start('/Odometry/Robot', 'struct:Pose2d', meta('m', 'every loop'), 0);
   const trusted = w.start('/Odometry/Trusted', 'boolean', meta('', 'on change'), 0);
+  const raw = withRaw ? [['/Pinpoint/RawXIn', 'in'], ['/Pinpoint/RawYIn', 'in'], ['/Pinpoint/RawHeadingDeg', 'deg']]
+    .map(([name, unit]) => w.start(name, 'double', meta(unit, 'every loop'), 0)) : null;
   const target = w.start('/Auto/Target', 'struct:Pose2d', meta('m', 'on change'), 0);
   const step = w.start('/Auto/Step', 'int64', meta('', 'on change'), 0);
   const rpmTarget = w.start('/Shot/RpmTarget', 'double', meta('rpm', 'every loop'), 0);
@@ -60,8 +88,9 @@ function build() {
     w.double(loop, 18 + 6 * noise(), time);
     const rejected = t >= NAN_FROM && t < NAN_TO;
     const [x, y, h] = poseAt(t);
-    if (rejected) w.pose(robot, NaN, NaN, NaN, time);
+    if (rejected || !fieldPose) w.pose(robot, NaN, NaN, NaN, time);
     else w.pose(robot, x * M, y * M, h * Math.PI / 180, time);
+    if (raw) rawAt(t).forEach((v, k) => w.double(raw[k], v, time + 5 * (k + 1)));   // a few µs apart, like the robot
     if (lastTrusted !== !rejected) {
       w.boolean(trusted, !rejected, time);
       if (rejected) w.string(events, 'Fault: Pinpoint FAULT_BAD_READ, pose rejected', time);
@@ -76,7 +105,7 @@ function build() {
       }
       const [, tx, ty, th] = ROUTE[k];
       const key = [tx, ty, th].join();
-      if (key !== lastTarget) { w.pose(target, tx * M, ty * M, th * Math.PI / 180, time); lastTarget = key; }
+      if (key !== lastTarget && fieldPose) { w.pose(target, tx * M, ty * M, th * Math.PI / 180, time); lastTarget = key; }
     }
     const shooting = (t >= 8 && t < 12) || (t >= 22 && t < 26);
     const goal = t >= RUN_AT ? 4500 : 0;
@@ -101,11 +130,14 @@ function build() {
   return w.bytes();
 }
 
-module.exports = {build, poseAt, ROUTE, RUN_AT, STOP_AT, NAN_FROM, NAN_TO, DT};
+module.exports = {build, poseAt, rawAt, ROUTE, RUN_AT, STOP_AT, NAN_FROM, NAN_TO, DT, HELIOS_INFO, VARIANTS};
 
 if (require.main === module) {
-  const out = process.argv[2];
-  if (!out) { console.error('usage: node test/support/synthetic-auto.js <out.wpilog>'); process.exit(1); }
-  require('node:fs').writeFileSync(out, build());
-  console.log('wrote', out);
+  const dir = process.argv[2];
+  if (!dir) { console.error('usage: node test/support/synthetic-auto.js <folder>'); process.exit(1); }
+  const path = require('node:path'), fs = require('node:fs');
+  for (const [name, options] of Object.entries(VARIANTS)) {
+    fs.writeFileSync(path.join(dir, name), build(options));
+    console.log('wrote', path.join(dir, name));
+  }
 }

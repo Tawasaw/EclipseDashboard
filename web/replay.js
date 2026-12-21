@@ -53,11 +53,14 @@ function prepareRun(name, bytes) {
   const robot = log.channel('/Odometry/Robot');
   const target = log.channel('/Auto/Target');
   const isPose = c => c && c.type === 'struct:Pose2d';
+  const pose = isPose(robot) ? RM.poseTrack(robot) : null, raw = RM.rawTrack(log);
   return {
     name, log, size: log.bytes,
+    info: RM.runInfo(log),
     phases: RM.phasesOf(log),
     events: RM.eventsOf(log),
-    pose: isPose(robot) ? RM.poseTrack(robot) : null,
+    pose, raw,
+    view: RM.defaultFieldView(pose, raw),        // 'field' or 'local' (the raw Pinpoint path)
     target: isPose(target) ? RM.poseTrack(target) : null,
     graphable: RM.graphable(log),
   };
@@ -111,6 +114,7 @@ function selectRun(index) {
   $('replayPosition').max = String(run.log.end);
   replay.t = run.log.end;
   showRunInfo(run);
+  showFieldControls(run);
   showEvents();
   replay.layout = loadLayout(run);
   replay.hidden = new Map();
@@ -336,8 +340,96 @@ function drawFieldBase(c) {
   fieldText(c, 'AUDIENCE WALL', 350, 686, '#526980', 12);
 }
 
+// ---- Field controls: the robot outline and the local path view ------------------------------------------
+
+const robotSizeKeyOf = run => RM.robotSizeKey(run.info);
+
+function loadRobotSize(run) {
+  let stored = null;
+  try { stored = JSON.parse(saved(robotSizeKeyOf(run)) || 'null'); } catch { stored = null; }
+  return RM.robotOutline(run.info, stored);
+}
+
+function showFieldControls(run) {
+  replay.robot = loadRobotSize(run);
+  run.local = run.raw && RM.localView(run.raw, RM.outlineRadius(replay.robot.outline));
+  const options = RM.robotSizeOptions(!!RM.outlineFromInfo(run.info));
+  $('robotSizeChoice').replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+  $('localToggle').hidden = !run.raw;
+  showRobotSize();
+  showFieldView();
+}
+
+function showRobotSize() {
+  const robot = replay.robot;
+  $('robotSizeChoice').value = robot.choice;
+  $('robotCustom').hidden = robot.choice !== 'custom';
+  if (document.activeElement !== $('robotLength')) $('robotLength').value = String(+robot.length.toFixed(2));
+  if (document.activeElement !== $('robotWidth')) $('robotWidth').value = String(+robot.width.toFixed(2));
+  $('robotCaption').textContent = robot.caption;
+}
+
+function changeRobotSize() {
+  const run = replay.run;
+  const choice = $('robotSizeChoice').value;
+  const size = RM.customSize(parseFloat($('robotLength').value), parseFloat($('robotWidth').value))
+    ?? {length: replay.robot.length, width: replay.robot.width};
+  save(robotSizeKeyOf(run), JSON.stringify({choice, ...size}));
+  replay.robot = loadRobotSize(run);
+  run.local = run.raw && RM.localView(run.raw, RM.outlineRadius(replay.robot.outline));
+  showRobotSize();
+  drawField();
+}
+$('robotSizeChoice').onchange = changeRobotSize;
+$('robotLength').oninput = changeRobotSize;
+$('robotWidth').oninput = changeRobotSize;
+
+function showFieldView() {
+  const run = replay.run, local = run.view === 'local' && !!run.local;
+  $('localPath').checked = local;
+  $('fieldTitle').textContent = local ? 'Local path' : 'Field';
+  $('localNote').hidden = !local;
+  $('localNote').textContent = (run.pose?.validCount ? '' : 'No field position in this log. ') +
+    'Showing the Pinpoint’s path relative to where INIT started — not the field.';
+  $('field').setAttribute('aria-label', local ? 'The Pinpoint’s path from where INIT started (inches, not the field)'
+    : 'Robot pose on the field (Pedro frame, inches)');
+  $('fieldCaption').textContent = local
+    ? 'Inches from the first Pinpoint reading. +X is where the robot faced at INIT (to the right), +Y its left (up). ' +
+      'Dashed blue: /Pinpoint/RawXIn, RawYIn, RawHeadingDeg.'
+    : 'Pedro frame in inches, origin in the red audience corner. Blue: /Odometry/Robot; purple: /Auto/Target. ' +
+      'Gaps are missing (NaN) poses.';
+  $('robotSize').hidden = !(local || run.pose?.validCount);
+}
+$('localPath').onchange = () => {
+  replay.run.view = $('localPath').checked ? 'local' : 'field';
+  showFieldView();
+  drawField();
+};
+
+/** The robot outline and heading arrow at a pose, `scale` canvas pixels per inch. */
+function drawRobot(c, x, y, heading, scale, color) {
+  c.save();
+  c.translate(x, y);
+  c.rotate(-heading * Math.PI / 180);
+  // +x along the logged heading (Helios: toward the shooter), +y to its right; the pose point is the origin.
+  const body = RM.outlineRect(replay.robot.outline).map(v => v * scale);
+  c.fillStyle = '#0064bb26';
+  c.strokeStyle = color;
+  c.lineWidth = 1.6;
+  c.fillRect(...body);
+  c.strokeRect(...body);
+  // The arrow along the heading: 5 in long (22 px on the field, as before).
+  c.fillStyle = '#142d31';
+  c.beginPath();
+  c.moveTo(5 * scale, 0); c.lineTo(-1.36 * scale, 2.05 * scale); c.lineTo(-1.36 * scale, -2.05 * scale);
+  c.closePath();
+  c.fill();
+  c.restore();
+}
+
 function drawField() {
   const run = replay.run, c = $('field').getContext('2d');
+  if (run.view === 'local' && run.local) return drawLocal(run, c);
   drawFieldBase(c);
   const t = replay.t, blue = '#0567c6', green = '#007e67', purple = '#803eb0';
   const track = run.pose;
@@ -387,22 +479,7 @@ function drawField() {
     c.restore();
   }
   if (now) {
-    c.save();
-    c.translate(FX(now.x), FY(now.y));
-    c.rotate(-now.heading * Math.PI / 180);
-    // RobotGeometry in mm: the shooter faces +X; the robot centre is the turret axis.
-    const px = 4.4 / 25.4, body = [-238.4 * px, -191 * px, 406.4 * px, 361 * px];
-    c.fillStyle = '#0064bb26';
-    c.strokeStyle = blue;
-    c.lineWidth = 1.6;
-    c.fillRect(...body);
-    c.strokeRect(...body);
-    c.fillStyle = '#142d31';
-    c.beginPath();
-    c.moveTo(22, 0); c.lineTo(-6, 9); c.lineTo(-6, -9);
-    c.closePath();
-    c.fill();
-    c.restore();
+    drawRobot(c, FX(now.x), FY(now.y), now.heading, 4.4, blue);
     fieldDot(c, now.x, now.y, blue, 5);
   }
   const parts = [];
@@ -413,6 +490,71 @@ function drawField() {
   else parts.push('No valid position yet');
   if (goal) parts.push('target X ' + goal.x.toFixed(1) + ', Y ' + goal.y.toFixed(1) + ', ' + goal.heading.toFixed(0) + '°');
   $('poseInfo').textContent = parts.join(' · ');
+}
+
+// The local path: the Pinpoint's own frame (zeroed at INIT) on a plain inch grid centred on the start, in
+// the same square as the field so the panel keeps its size.
+function drawLocal(run, c) {
+  const view = run.local, track = run.raw, t = replay.t, blue = '#0567c6', green = '#007e67';
+  const box = {left: FX(0), top: FY(FIELD), size: FIELD * 4.4};
+  const tf = RM.localTransform(view, box);
+  c.setTransform(2, 0, 0, 2, 0, 0);
+  c.fillStyle = 'white';
+  c.fillRect(0, 0, 700, 700);
+  c.fillStyle = '#f4f7fa';
+  c.fillRect(box.left, box.top, box.size, box.size);
+  c.lineWidth = 1;
+  const lines = Math.round(view.span / view.step);
+  for (let k = 0; k <= lines; k++) {
+    const offset = -view.span / 2 + k * view.step;
+    c.strokeStyle = offset === 0 ? '#9fb3c4' : '#cbd7e1';
+    c.beginPath();
+    c.moveTo(tf.x(view.cx + offset), box.top); c.lineTo(tf.x(view.cx + offset), box.top + box.size);
+    c.moveTo(box.left, tf.y(view.cy + offset)); c.lineTo(box.left + box.size, tf.y(view.cy + offset));
+    c.stroke();
+    if (lines > 8 && offset % (2 * view.step)) continue;     // label every other line (always 0) when they are close
+    const tick = String(offset);
+    fieldText(c, tick, tf.x(view.cx + offset), 667, '#142d31', 12);
+    fieldText(c, tick, 23, tf.y(view.cy + offset) + 4, '#142d31', 12);
+  }
+  fieldText(c, 'PINPOINT PATH FROM INIT — NOT THE FIELD (+X: FORWARD AT INIT, +Y: LEFT)', 350, 686, '#526980', 12);
+
+  const end = RM.indexAt(track.times, t);
+  c.setLineDash([9, 6]);
+  c.lineWidth = 3;
+  c.strokeStyle = blue;
+  c.lineJoin = 'round';
+  c.beginPath();
+  let prev = -1, first = -1;
+  for (let i = 0; i <= end; i++) {
+    if (!track.valid[i]) { prev = -1; continue; }
+    if (prev < 0 || track.times[i] - track.times[prev] > 1) c.moveTo(tf.x(track.x[i]), tf.y(track.y[i]));
+    else c.lineTo(tf.x(track.x[i]), tf.y(track.y[i]));
+    if (first < 0) first = i;
+    prev = i;
+  }
+  c.stroke();
+  c.setLineDash([]);
+  const dot = (x, y, color, r) => {
+    c.fillStyle = color;
+    c.strokeStyle = 'white';
+    c.lineWidth = 2;
+    c.beginPath();
+    c.arc(tf.x(x), tf.y(y), r, 0, 2 * Math.PI);
+    c.fill();
+    c.stroke();
+  };
+  if (first >= 0) dot(track.x[first], track.y[first], green, 6);
+  const now = RM.lastValid(track, t);
+  if (now) {
+    drawRobot(c, tf.x(now.x), tf.y(now.y), now.heading, tf.scale, blue);
+    dot(now.x, now.y, blue, 5);
+  }
+  // The Pinpoint's own reading, as the Driver Station shows it (zeroed at INIT).
+  $('poseInfo').textContent = now
+    ? ['Pinpoint X ' + now.x.toFixed(1) + ' in', 'Y ' + now.y.toFixed(1) + ' in', 'heading ' + now.heading.toFixed(1) + '°']
+      .join(' · ') + (t - now.t > 0.5 ? ' · last reading at ' + now.t.toFixed(2) + ' s' : '')
+    : 'No Pinpoint reading yet';
 }
 
 // ---- Graph layout -------------------------------------------------------------------------------------

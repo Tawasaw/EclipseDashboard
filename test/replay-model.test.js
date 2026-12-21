@@ -110,3 +110,165 @@ test('values for display', () => {
   assert.equal(RM.formatValue([1.5, -2.5]), '[1.5, -2.5]');
   assert.equal(RM.formatValue(Uint8Array.of(1, 2)), '2 bytes');
 });
+
+// ---- Robot outline -------------------------------------------------------------------------------------
+
+const helios = WpiLog.parse(fs.readFileSync(path.join(__dirname, 'data', 'synthetic-helios.wpilog')));
+const local = WpiLog.parse(fs.readFileSync(path.join(__dirname, 'data', 'synthetic-local.wpilog')));
+const round2 = values => values.map(v => Math.round(v * 100) / 100);
+
+test('robot outline from the log header (and /Metadata), with its caption', () => {
+  const info = RM.runInfo(helios);
+  assert.equal(RM.robotName(info), 'Helios');
+  assert.deepEqual(RM.outlineFromInfo(info), RM.HELIOS);
+  const fromMetadata = RM.runInfo({metadata: helios.metadata, info: null});
+  assert.deepEqual(RM.outlineFromInfo(fromMetadata), RM.HELIOS);
+  const robot = RM.robotOutline(info, null);
+  assert.equal(robot.choice, 'log');
+  assert.deepEqual(robot.outline, RM.HELIOS);
+  assert.equal(robot.caption, 'Robot: Helios, 16.0 × 14.2 in (from log)');
+  assert.ok(RM.runInfoRows(helios).some(([k, v]) => k === 'Robot' && v === 'Helios'));
+});
+
+test('the Helios outline reproduces the box the replay drew before (RobotGeometry, mm)', () => {
+  // The old hard-coded box in the heading frame: [-238.4, -191, 406.4, 361] mm (x ahead, y to the right).
+  const before = [-238.4, -191, 406.4, 361].map(mm => mm / 25.4);
+  assert.deepEqual(round2(RM.outlineRect(RM.HELIOS)), round2(before));
+  assert.deepEqual(round2(RM.outlineRect(RM.outlineFromInfo(RM.runInfo(helios)))), round2(before));
+  for (const [a, b] of RM.outlineRect(RM.HELIOS).map((v, i) => [v, before[i]])) assert.ok(Math.abs(a - b) <= 0.005);
+});
+
+test('a log without a usable outline: Helios by default, the saved choice otherwise', () => {
+  const plain = RM.runInfo(log);
+  assert.equal(RM.outlineFromInfo(plain), null);
+  const keys = {'robot.aheadIn': '6', 'robot.behindIn': '6', 'robot.leftIn': '7', 'robot.rightIn': '7'};
+  assert.deepEqual(RM.outlineFromInfo(keys), {name: '', ahead: 6, behind: 6, left: 7, right: 7});
+  assert.deepEqual(RM.outlineFromInfo({...keys, 'robot.aheadIn': 6}).ahead, 6);
+  for (const bad of [{'robot.aheadIn': undefined}, {'robot.aheadIn': ''}, {'robot.aheadIn': 'six'},
+    {'robot.leftIn': '-1'}, {'robot.leftIn': '0', 'robot.rightIn': '0'}, {'robot.behindIn': 'NaN'}])
+    assert.equal(RM.outlineFromInfo({...keys, ...bad}), null, JSON.stringify(bad));
+  assert.equal(RM.robotOutline({...keys}, null).caption, 'Robot: 12.0 × 14.0 in (from log)');
+
+  const fallback = RM.robotOutline(plain, null);
+  assert.equal(fallback.choice, 'helios');
+  assert.deepEqual(fallback.outline, RM.HELIOS);
+  assert.equal(fallback.caption, 'Robot: Helios, 16.0 × 14.2 in (QUAL2 CAD)');
+  assert.equal(RM.robotOutline(plain, {choice: 'log'}).choice, 'helios');      // saved "From log", but this log has none
+  const ftc = RM.robotOutline(plain, {choice: 'ftc'});
+  assert.deepEqual(ftc.outline, {name: 'FTC maximum', ahead: 9, behind: 9, left: 9, right: 9});
+  assert.equal(ftc.caption, 'Robot: 18.0 × 18.0 in (FTC maximum)');
+  const custom = RM.robotOutline(plain, {choice: 'custom', length: 17.5, width: 15});
+  assert.deepEqual(RM.outlineRect(custom.outline), [-8.75, -7.5, 17.5, 15]);
+  assert.equal(custom.caption, 'Robot: 17.5 × 15.0 in (custom)');
+  assert.deepEqual([RM.robotOutline(plain, {choice: 'custom', length: 0, width: 'x'}).length,
+    RM.robotOutline(plain, {choice: 'custom'}).width], [18, 18]);
+  // The log's own outline wins unless the user chose otherwise for this robot.
+  assert.equal(RM.robotOutline(RM.runInfo(helios), {choice: 'ftc'}).choice, 'ftc');
+  for (const bad of [null, 'helios', {choice: 'huge'}, []])
+    assert.equal(RM.robotOutline(RM.runInfo(helios), bad).choice, 'log');
+});
+
+test('robot size choices and where they are remembered', () => {
+  assert.deepEqual(RM.robotSizeOptions(false).map(([v]) => v), ['helios', 'ftc', 'custom']);
+  assert.deepEqual(RM.robotSizeOptions(true).map(([v]) => v), ['log', 'helios', 'ftc', 'custom']);
+  assert.equal(RM.robotSizeKey(RM.runInfo(helios)), 'eclipse.robotSize.v1:Helios');
+  assert.equal(RM.robotSizeKey(RM.runInfo(log)), 'eclipse.robotSize.v1:default');
+  assert.equal(RM.robotSizeKey({'robot.name': '  '}), 'eclipse.robotSize.v1:default');
+  assert.deepEqual(RM.validRobotSize({choice: 'custom', length: '20', width: 16}), {choice: 'custom', length: 20, width: 16});
+  assert.equal(RM.validRobotSize({choice: 'other'}), null);
+  assert.equal(RM.customSize(0.4, 10), null);
+  assert.equal(RM.customSize(10, 101), null);
+  assert.ok(Math.abs(RM.outlineRadius(RM.HELIOS) - Math.hypot(9.39, 7.52)) < 1e-12);
+});
+
+// ---- Local path ----------------------------------------------------------------------------------------
+
+test('raw Pinpoint path: paired X, Y and heading; the local view only without a field pose', () => {
+  assert.equal(RM.rawTrack(log), null);                                        // no raw channels
+  assert.equal(RM.defaultFieldView(RM.poseTrack(log.channel('/Odometry/Robot')), null), 'field');
+  const both = RM.rawTrack(helios);
+  assert.equal(RM.defaultFieldView(RM.poseTrack(helios.channel('/Odometry/Robot')), both), 'field');   // field wins
+  const pose = RM.poseTrack(local.channel('/Odometry/Robot'));
+  assert.equal(pose.validCount, 0);
+  const raw = RM.rawTrack(local);
+  assert.equal(RM.defaultFieldView(pose, raw), 'local');
+  assert.equal(RM.defaultFieldView(pose, null), 'field');
+  assert.equal(raw.validCount, raw.times.length);
+  assert.equal(raw.times.length, 801);
+  for (const i of [0, 100, 250, 400, 600, 800]) {
+    const [x, y, h] = synthetic.rawAt(Math.round(i * synthetic.DT * 1000) / 1000);     // logged a few µs after the loop time
+    assert.ok(Math.abs(raw.x[i] - x) < 1e-9 && Math.abs(raw.y[i] - y) < 1e-9 && Math.abs(raw.heading[i] - h) < 1e-9, 'sample ' + i);
+  }
+  // The Pinpoint frame: started at heading 90° on the field, so driving field +y is raw +x (forward).
+  const at6 = RM.lastValid(raw, 6);
+  assert.ok(at6.x > 50 && Math.abs(at6.y) < 1e-6 && Math.abs(at6.heading) < 1e-9);
+  // Channels with different sample counts pair by time.
+  const fake = {channel: name => ({
+    '/Pinpoint/RawXIn': {times: [0, 1, 2], values: [0, 1, 2]},
+    '/Pinpoint/RawYIn': {times: [0.5, 1.5], values: [10, 11]},
+    '/Pinpoint/RawHeadingDeg': {times: [0], values: [5]},
+  })[name]};
+  const paired = RM.rawTrack(fake);
+  assert.deepEqual([...paired.y], [10, 11, 11]);
+  assert.deepEqual([...paired.heading], [5, 5, 5]);
+  assert.deepEqual([...paired.valid], [1, 1, 1]);
+});
+
+test('local view: centred on the start, fits the path and the robot, inch grid through the start', () => {
+  const raw = RM.rawTrack(local);
+  const radius = RM.outlineRadius(RM.HELIOS);
+  const view = RM.localView(raw, radius);
+  assert.equal(view.cx, raw.x[0]);
+  assert.equal(view.cy, raw.y[0]);
+  let reach = 0;
+  for (let i = 0; i < raw.times.length; i++) reach = Math.max(reach, Math.abs(raw.x[i] - view.cx), Math.abs(raw.y[i] - view.cy));
+  assert.ok(view.span / 2 >= reach + radius + RM.LOCAL_MARGIN);
+  assert.ok(view.span / 2 < reach + radius + RM.LOCAL_MARGIN + view.step);    // no more than one grid step spare
+  assert.equal((view.span / 2) % view.step, 0);
+  assert.ok(view.span / view.step <= 14);
+  // A robot that never moved still gets a sensible square.
+  const still = {times: [0, 1], x: [3, 3], y: [-2, -2], heading: [0, 0], valid: [1, 1]};
+  assert.deepEqual(RM.localView(still, 0), {cx: 3, cy: -2, span: RM.LOCAL_MIN_SPAN, step: 6});
+  assert.equal(RM.localView({times: [0], x: [NaN], y: [NaN], heading: [NaN], valid: [0]}), null);
+
+  const tf = RM.localTransform({cx: 3, cy: -2, span: 48, step: 6}, {left: 48, top: 25, size: 480});
+  assert.equal(tf.scale, 10);
+  assert.deepEqual([tf.x(3), tf.y(-2)], [288, 265]);                          // the start is the centre
+  assert.deepEqual([tf.x(3 + 24), tf.y(-2 + 24)], [528, 25]);                 // +x right, +y up
+  assert.deepEqual([tf.x(3 - 24), tf.y(-2 - 24)], [48, 505]);
+});
+
+// Real QUAL2 logs from 2026-12-20 (not in the repository; set WPILOG_REAL to a folder holding them): a TeleOp
+// on carpet with no field pose but a moving Pinpoint, and Park Auto 1 with a real field path. Both predate
+// the robot.* keys, so they take the fallback outline.
+function realLog(name, fallback) {
+  for (const file of [process.env.WPILOG_REAL && path.join(process.env.WPILOG_REAL, name), fallback])
+    if (file && fs.existsSync(file)) return WpiLog.parse(fs.readFileSync(file));
+  return null;
+}
+const Q6A = '/tmp/q2runs/q6a/all/logs/';
+const realTeleop = realLog('2026_12_20__22_38_29__Red_Alliance.wpilog', Q6A + '2026_12_20__22_38_29__Red_Alliance.wpilog');
+const realAuto = realLog('2026_12_20__22_38_08__Red_Park_Auto_1_Qual_1.wpilog',
+  Q6A + '2026_12_20__22_38_08__Red_Park_Auto_1_Qual_1.wpilog');
+
+test('real TeleOp without a field pose opens in the local path view', {skip: !realTeleop && 'real log missing'}, () => {
+  const pose = RM.poseTrack(realTeleop.channel('/Odometry/Robot'));
+  const raw = RM.rawTrack(realTeleop);
+  assert.equal(pose.validCount, 0);
+  assert.equal(raw.validCount, raw.times.length);
+  assert.equal(RM.defaultFieldView(pose, raw), 'local');
+  const robot = RM.robotOutline(RM.runInfo(realTeleop), null);
+  assert.equal(robot.choice, 'helios');
+  assert.deepEqual(RM.robotSizeOptions(!!RM.outlineFromInfo(RM.runInfo(realTeleop))).map(([v]) => v), ['helios', 'ftc', 'custom']);
+  const view = RM.localView(raw, RM.outlineRadius(robot.outline));
+  assert.ok(Math.abs(view.cx) < 0.01 && Math.abs(view.cy) < 0.01);            // zeroed at INIT
+  assert.ok(view.span >= 48 && view.span <= 84);                               // the path spans about 36 × 20 in
+});
+
+test('real Auto with a field path stays on the field', {skip: !realAuto && 'real log missing'}, () => {
+  const pose = RM.poseTrack(realAuto.channel('/Odometry/Robot'));
+  assert.ok(pose.validCount > 800);
+  assert.equal(RM.rawTrack(realAuto), null);                                   // the raw channels are declared but empty
+  assert.equal(RM.defaultFieldView(pose, RM.rawTrack(realAuto)), 'field');
+  assert.equal(RM.robotOutline(RM.runInfo(realAuto), null).caption, 'Robot: Helios, 16.0 × 14.2 in (QUAL2 CAD)');
+});

@@ -155,7 +155,7 @@ test('writer round trip: NaN, metadata changes, finish and id reuse, other struc
 test('synthetic Auto in test/data matches its generator and has a moving pose', () => {
   const bytes = synthetic.build();
   assert.deepEqual(Buffer.from(bytes), data('synthetic-auto.wpilog'),
-    'regenerate with: node test/support/synthetic-auto.js test/data/synthetic-auto.wpilog');
+    'regenerate with: node test/support/synthetic-auto.js test/data');
   const log = WpiLog.parse(bytes);
   assert.equal(log.info.opMode, 'Synthetic Auto');
   assert.deepEqual(log.channel('/Robot/Phase').values, ['INIT', 'RUN', 'STOP']);
@@ -198,4 +198,17 @@ test('real heading-check log reads completely', {skip: !heading && 'real log mis
   let values = 0;
   for (const c of log.channels.values()) if (!c.name.startsWith('/.schema/')) values += c.values.length;
   assert.equal(values - 5, log.channel('/Logger/Values').last);
+});
+
+test('synthetic Helios and local-path logs match their generator', () => {
+  for (const [name, options] of Object.entries(synthetic.VARIANTS)) {
+    assert.deepEqual(Buffer.from(synthetic.build(options)), data(name), 'regenerate with: node test/support/synthetic-auto.js test/data');
+  }
+  const helios = WpiLog.parse(data('synthetic-helios.wpilog'));
+  assert.equal(helios.info['robot.name'], 'Helios');
+  assert.equal(helios.metadata['robot.aheadIn'], '6.61');
+  assert.equal(helios.channel('/Pinpoint/RawXIn').unit, 'in');
+  const local = WpiLog.parse(data('synthetic-local.wpilog'));
+  assert.ok(local.channel('/Odometry/Robot').values.every(p => Number.isNaN(p.x)));
+  assert.equal(local.channel('/Auto/Target').values.length, 0);
 });

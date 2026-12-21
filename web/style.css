@@ -67,6 +67,15 @@ main:has(#replay:not([hidden])){max-width:none;padding:0 22px 20px}
 .replay-top h2{margin:0 0 8px;font-size:18px}
 #field{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain}
 #poseInfo{margin:6px 0 2px;font-size:14px;font-variant-numeric:tabular-nums}
+#fieldCard .heading{margin-bottom:8px}#fieldCard .heading h2{margin:0}
+#localToggle{display:flex;align-items:center;gap:5px;font-weight:500;font-size:13px}
+#localNote{margin:0 0 8px;padding:6px 10px;border-radius:6px;background:#fff3d6;color:#5c4300;font-size:14px;line-height:1.4}
+#robotSize{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin:6px 0;font-size:13px}
+#robotSize label{display:flex;align-items:center;gap:5px;font-weight:500;font-size:13px}
+#robotSize select,#robotSize input{font-size:13px;padding:4px 7px}
+#robotSize input{width:6.5ch}
+#robotCustom{display:flex;gap:10px}
+#robotCaption{color:#4b6465}
 .event-filters{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
 .event-filters input[type=search]{flex:1 1 140px;padding:6px 9px;font-size:14px}
 .event-filters label{display:flex;align-items:center;gap:5px;font-weight:500;font-size:13px}

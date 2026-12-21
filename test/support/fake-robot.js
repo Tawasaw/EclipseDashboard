@@ -65,15 +65,19 @@
     // ---- The robot side -----------------------------------------------------------------------------
 
     /**
-     * A MatchLog opens: run {opMode, alliance, build, started, file}, channels [{name, type, unit, policy, value}],
+     * A MatchLog opens: run {opMode, alliance, build, started, file, and any other run information: mode,
+     * git, tree, program, robot.name, robot.aheadIn...: after file, as strings, like diaglib a922ea6},
+     * channels [{name, type, unit, policy, value}],
      * tunables [{name, unit, min, max, value, initial?, kind?}] (each also a double channel, as in diaglib).
      */
     attach({run = {}, channels = [], tunables = []} = {}) {
       const opMode = run.opMode ?? 'Fake OpMode';
+      const {opMode: _o, alliance, build, started, file, recordFile: _r, ...rest} = run;
+      const more = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]));
       this.log = {
-        run: {opMode, alliance: run.alliance ?? 'RED', build: run.build ?? 'fake', phase: 'INIT',
-          started: run.started ?? '2026-12-20T14:03:11.250-0800',
-          file: run.file ?? '2026_12_20__14_03_11__' + opMode.replace(/\W+/g, '_') + '.wpilog', ...run.extra},
+        run: {opMode, alliance: alliance ?? 'RED', build: build ?? 'fake', phase: 'INIT',
+          started: started ?? '2026-12-20T14:03:11.250-0800',
+          file: file ?? '2026_12_20__14_03_11__' + opMode.replace(/\W+/g, '_') + '.wpilog', ...more},
         channels: [{name: '/Robot/Phase', type: 'string', unit: '', policy: 'on change', value: 'INIT'},
           ...channels.map(c => ({unit: '', policy: 'every loop', ...c}))],
         tunables: tunables.map(t => ({type: 'double', unit: '', min: null, max: null, kind: 'number', ...t,
@@ -301,7 +305,9 @@
   /** Channels and tunables like QUAL2's Auto (meters and radians for poses, the Pedro frame). */
   function demoLog(extra = {}) {
     return {
-      run: {opMode: 'Demo Auto', alliance: 'RED', build: 'demo', ...extra},
+      run: {opMode: 'Demo Auto', alliance: 'RED', build: 'demo', mode: 'AUTONOMOUS', git: '77833d9ed75d', tree: 'clean',
+        program: 'QUAL2', 'robot.name': 'Helios', 'robot.aheadIn': '6.61', 'robot.behindIn': '9.39', 'robot.leftIn': '7.52',
+        'robot.rightIn': '6.69', ...extra},
       channels: [
         {name: '/Robot/LoopMs', type: 'double', unit: 'ms', value: 18},
         {name: '/Robot/BatteryV', type: 'double', unit: 'V', policy: 'on change', value: 13.1},

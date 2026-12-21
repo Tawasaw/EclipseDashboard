@@ -63,6 +63,15 @@ test('HOWDY → DESCRIBE → SUB ALL at the rate the robot allows; channels and 
     const run = client.run;
     assert.equal(run.opMode, 'Demo Auto');
     assert.equal(run.info.alliance, 'RED');
+    // The rest of the run information (diaglib a922ea6): the Auto tint and the robot outline, as in a log.
+    assert.equal(run.info.mode, 'AUTONOMOUS');
+    assert.equal(RM.autonomousOf(run.info), true);
+    assert.deepEqual(RM.outlineFromInfo(run.info), {name: 'Helios', ahead: 6.61, behind: 9.39, left: 7.52, right: 6.69});
+    assert.equal(RM.robotOutline(run.info, null).source, 'from log');
+    assert.equal(run.info.git, '77833d9ed75d');
+    const rows = Object.fromEntries(RM.runInfoRows({info: run.info, metadata: {}, header: ''}));
+    assert.equal(rows.Mode, 'AUTONOMOUS');
+    assert.match(rows.Robot, /^Helios, 16\.0 × 14\.2 in/);
     assert.equal(run.columns[0].name, '/Robot/Phase');
     assert.ok(run.channel('/Shooter/P'), 'tunables are channels too');
     assert.equal(run.channel('/Robot/LoopMs').unit, 'ms');
@@ -199,7 +208,7 @@ test('SET: OK then TUNE keeps the editor value; ERR unknown, invalid, range and 
   }
 });
 
-test('EVENT, RUN and phases; DROPPED; PING round trip; STOP, run null and the next OpMode', async () => {
+test('EVENT, RUN and phases (enabled time tinted Auto from run.mode); DROPPED; PING; STOP, run null and the next OpMode', async () => {
   const {robot, server} = await robotWithDemo();
   const client = await connect(server.port);
   const runs = [];
@@ -222,7 +231,7 @@ test('EVENT, RUN and phases; DROPPED; PING round trip; STOP, run null and the ne
     assert.deepEqual(run.events.map(e => [e.t, e.kind]), [[2, 'phase'], [2.5, 'fault'], [2.5, 'shot']]);
     assert.equal(run.phase, 'RUN');
     assert.deepEqual(run.phases(), [{name: 'INIT', from: 1, to: 2}, {name: 'RUN', from: 2, to: 3}]);
-    assert.deepEqual(run.enabled(), [{from: 2, to: 3, auto: false}]);
+    assert.deepEqual(run.enabled(), [{from: 2, to: 3, auto: true}]);
     assert.equal(client.dropped, 12);
     client.ping();
     await until(() => client.rtt !== null, 'PONG');
@@ -235,7 +244,7 @@ test('EVENT, RUN and phases; DROPPED; PING round trip; STOP, run null and the ne
     assert.equal(run.closed, true);
     assert.deepEqual(runs, ['RUN', 'STOP']);
     assert.equal(run.phases().at(-1).name, 'STOP');
-    assert.deepEqual(run.enabled(), [{from: 2, to: 3, auto: false}]);
+    assert.deepEqual(run.enabled(), [{from: 2, to: 3, auto: true}]);
     robot.attach(demoLog({opMode: 'Demo TeleOp', file: '2026_12_20__14_10_00__Demo_TeleOp.wpilog'}));
     robot.tick(0.5);
     await until(() => client.run?.records === 1, 'DATA of the next run');

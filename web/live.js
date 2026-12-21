@@ -307,17 +307,12 @@ window.showLiveRunInfo = view => {
   const run = view.log, client = live.client;
   const rows = [];
   const add = (label, value) => { if (value !== undefined && value !== null && value !== '') rows.push([label, String(value)]); };
-  add('OpMode', run.opMode);
-  add('Alliance', run.info.alliance);
-  add('Build', run.info.build);
+  // DESCRIBE's run carries the log header's run information (diaglib a922ea6): the same rows as a recording,
+  // with the phase and the file name added.
+  const {phase: _phase, file: _file, ...header} = run.info;
+  rows.push(...RM.runInfoRows({info: header, metadata: {}, header: ''}));
   add('Phase', run.phase);
-  add('Started', run.info.started);
   add('File', run.file);
-  const robot = RM.robotRowText(run.info);
-  add('Robot', robot);
-  const known = new Set(['opMode', 'alliance', 'build', 'phase', 'started', 'file', 'robot.name', 'robot.aheadIn',
-    'robot.behindIn', 'robot.leftIn', 'robot.rightIn']);
-  for (const [k, v] of Object.entries(run.info)) if (!known.has(k)) add(k, typeof v === 'string' ? v : JSON.stringify(v));
   if (client) {
     add('diaglib', client.description?.diaglib);
     add('Revision', client.revision);

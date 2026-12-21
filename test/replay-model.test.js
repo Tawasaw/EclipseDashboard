@@ -477,3 +477,22 @@ test('the decimals hint comes from WPILOG metadata', () => {
   const c = WpiLog.parse(w.bytes()).channel('/Turret/AngleDeg');
   assert.equal(RM.formatReading(c.last, c.unit, c.meta.decimals), '12.35 deg');
 });
+
+test('default charts: a big group whose channels share a second level is split one level deeper', () => {
+  const init = ['/Init/Pinpoint/Status', '/Init/Pinpoint/Ok', '/Init/Pinpoint/HoldS', '/Init/Pinpoint/YawScalar',
+    '/Init/StartPose/X', '/Init/StartPose/Y', '/Init/StartPose/Heading', '/Init/StartPose/Source', '/Init/Done'];
+  const names = [...init, '/Shot/RpmTarget', '/Shot/RpmActual', '/Robot/LoopMs'];
+  const layout = RM.defaultLayout(names);
+  assert.deepEqual(layout.charts.map(c => [c.title, c.channels.length]),
+    [['Init/Pinpoint', 4], ['Init/StartPose', 4], ['Init', 1], ['Shot', 2], ['Robot', 1]]);
+  // Small groups stay whole even with a second level.
+  assert.deepEqual(RM.defaultLayout(['/A/B/C', '/A/B/D', '/A/E']).charts.map(c => c.title), ['A']);
+  // A layout saved before the split keeps its Init chart; new Init channels join it.
+  const before = RM.defaultLayout(['/Init/Done', '/Shot/RpmTarget']);
+  const merged = RM.mergeLayout(before, names);
+  assert.deepEqual(merged.charts.map(c => c.title), ['Init', 'Shot', 'Robot']);
+  assert.equal(merged.charts[0].channels.length, 9);
+  // Without one, new channels get their sub-chart.
+  const fresh = RM.mergeLayout(RM.defaultLayout(['/Shot/RpmTarget']), names);
+  assert.deepEqual(fresh.charts.map(c => c.title), ['Shot', 'Init/Pinpoint', 'Init/StartPose', 'Init', 'Robot']);
+});

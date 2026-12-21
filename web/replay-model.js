@@ -39,14 +39,41 @@
    *   {format, version: 1, charts: [{title, channels: [name, ...], size}], known: [every channel name placed]}
    */
   function defaultLayout(names) {
-    const charts = new Map();
+    const charts = new Map(), titles = chartTitles(names);
     for (const name of names) {
       if (hiddenByDefault(name)) continue;
-      const group = groupOf(name);
-      if (!charts.has(group)) charts.set(group, {title: group, channels: [], size: 'standard'});
-      charts.get(group).channels.push(name);
+      const title = titles.get(name);
+      if (!charts.has(title)) charts.set(title, {title, channels: [], size: 'standard'});
+      charts.get(title).channels.push(name);
     }
     return {format: LAYOUT_FORMAT, version: 1, charts: [...charts.values()], known: [...names]};
+  }
+
+  /** A group with more channels than this is split one level deeper when its channels have one. */
+  const SPLIT_OVER = 8;
+
+  /**
+   * The default chart of each channel: its group ("/Shot/RpmTarget" → "Shot"), or for a big group whose
+   * channels share a second level, that level too ("/Init/Pinpoint/Status" → "Init/Pinpoint"; "/Init/Done"
+   * stays in "Init"). Numbers are lines and text and booleans bands, so each sub-chart keeps its own bands.
+   */
+  function chartTitles(names) {
+    const groups = new Map();
+    for (const name of names) {
+      const g = groupOf(name);
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(name);
+    }
+    const titles = new Map();
+    for (const [group, members] of groups) {
+      const deep = members.filter(n => n.split('/').filter(Boolean).length >= 3);
+      const split = members.length > SPLIT_OVER && deep.length >= 2;
+      for (const n of members) {
+        const parts = n.split('/').filter(Boolean);
+        titles.set(n, split && parts.length >= 3 ? parts[0] + '/' + parts[1] : group);
+      }
+    }
+    return titles;
   }
 
   /**
@@ -84,13 +111,14 @@
     const layout = validLayout(saved);
     if (!layout) return defaultLayout(names);
     if (layout.fixed) return layout;            // an AdvantageScope layout as it was made: nothing added
-    const known = new Set(layout.known);
+    const known = new Set(layout.known), titles = chartTitles(names);
     layout.charts.forEach(c => c.channels.forEach(n => known.add(n)));
     for (const name of names) {
       if (known.has(name)) continue;
-      const group = groupOf(name);
-      let chart = layout.charts.find(c => c.title === group);
-      if (!chart && !hiddenByDefault(name)) layout.charts.push(chart = {title: group, channels: [], size: 'standard'});
+      // Its default chart ("Init/Pinpoint"), else its group's chart (a layout saved before the split), else a new one.
+      const group = groupOf(name), title = titles.get(name) ?? group;
+      let chart = layout.charts.find(c => c.title === title) ?? layout.charts.find(c => c.title === group);
+      if (!chart && !hiddenByDefault(name)) layout.charts.push(chart = {title, channels: [], size: 'standard'});
       chart?.channels.push(name);
       known.add(name);
     }
@@ -665,7 +693,7 @@
     return stepLabels(values, step, 12).map((label, i) => ({v: values[i], label: label + ' s'}));
   }
 
-  const api = {groupOf, isInfoChannel, graphKind, graphable, defaultLayout, validLayout, mergeLayout, layoutKey, oldLayoutKey, fieldSources, pathAt,
+  const api = {groupOf, isInfoChannel, graphKind, graphable, defaultLayout, chartTitles, SPLIT_OVER, validLayout, mergeLayout, layoutKey, oldLayoutKey, fieldSources, pathAt,
     DEFAULT_HIDDEN_GROUPS, hiddenByDefault, enabledIntervals, robotRowText,
     formatNumber, exactValue, formatReading, readingNumber, decimalsFor, axisDecimals, UNIT_DECIMALS, niceStep, axisTicks, timeTicks, AXIS_CHARS,
     eventOf, eventsOf, phasesOf, sinceRun, enabledFromPhases, autonomousOf, indexAt, poseTrack, lastValid, runInfoRows, loggerRows, formatValue,

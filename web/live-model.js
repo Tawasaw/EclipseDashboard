@@ -113,6 +113,7 @@
       this.channels = new Map();
       this.columns = [];
       this.events = [];
+      this.eventKeys = new Set();
       this.phaseChanges = [];     // [{name, t}] from RUN (t: the latest sample time when it came)
       this.start = Infinity;
       this.end = 0;
@@ -173,9 +174,19 @@
       this.trimmed = true;
     }
 
+    /**
+     * An EVENT, in time order; null when the run already has it. diaglib sends a backlog of recent events right
+     * after DESCRIBE on connect (with their own times), so a reconnect repeats some: the same time (µs) and
+     * text is the same event.
+     */
     event(t, text) {
+      const key = Math.round(t * 1e6) + ' ' + text;
+      if (this.eventKeys.has(key)) return null;
+      this.eventKeys.add(key);
       const e = RM.eventOf(t, text);
-      this.events.push(e);
+      let i = this.events.length;
+      while (i > 0 && this.events[i - 1].t > t) i--;
+      this.events.splice(i, 0, e);
       return e;
     }
 
@@ -454,7 +465,8 @@
       const sp = rest.indexOf(' ');
       const us = Number(sp < 0 ? rest : rest.slice(0, sp)), text = sp < 0 ? '' : rest.slice(sp + 1);
       if (!this.run || !Number.isFinite(us)) return;
-      this.emit('event', this.run.event(us / 1e6, text));
+      const e = this.run.event(us / 1e6, text);
+      if (e) this.emit('event', e);
     }
 
     onTune(rest) {

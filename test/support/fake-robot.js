@@ -59,6 +59,7 @@
       this.logs = logs.map(l => ({...l}));
       this.sessions = new Set();
       this.t = 0;
+      this.backlog = [];                // the attached log's recent EVENT lines, sent after DESCRIBE on HOWDY
       this.received = [];               // every line from every client, for the tests
     }
 
@@ -85,6 +86,7 @@
       };
       for (const t of this.log.tunables)
         this.log.channels.push({name: t.name, type: 'double', unit: t.unit, policy: 'on change', tunable: t});
+      this.backlog = [];
       for (const s of this.sessions) s.nextDue = null;     // the log's clock starts again (the robot's own tick is monotonic)
       if (run.recordFile !== false) this.logs.unshift({name: this.log.run.file, bytes: new Uint8Array(0), opMode,
         started: this.log.run.started, recording: true});
@@ -128,8 +130,9 @@
     }
 
     event(text) {
-      const us = Math.round(this.t * 1e6);
-      for (const s of this.sessions) if (s.greeted) s.out.send('EVENT ' + us + ' ' + text.replace(/[\r\n]/g, ' '));
+      const line = 'EVENT ' + Math.round(this.t * 1e6) + ' ' + text.replace(/[\r\n]/g, ' ');
+      if (this.log) { this.backlog.push(line); if (this.backlog.length > 50) this.backlog.shift(); }
+      for (const s of this.sessions) if (s.greeted) s.out.send(line);
     }
 
     /** The robot code changes a tunable itself (Tunable.sync()): TUNE to every greeted client. */
@@ -200,7 +203,10 @@
       switch (command) {
         case 'HOWDY':
           s.greeted = true;
-          return s.out.send('DESCRIBE ' + JSON.stringify(this.describe()));
+          s.out.send('DESCRIBE ' + JSON.stringify(this.describe()));
+          // The backlog of the attached log's recent events, with their own times (diaglib, after D2c).
+          for (const line of this.backlog) s.out.send(line);
+          return;
         case 'SUB': return this.sub(s, args);
         case 'SET': return this.setCommand(s, args);
         case 'LOGS': return s.out.send('LOGLIST ' + JSON.stringify(this.logs.map(l => ({name: l.name, size: l.bytes.length,

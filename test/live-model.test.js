@@ -346,6 +346,43 @@ test('enabled time from phases (live: no DriverStation channels) and the Auto ti
   assert.equal(RM.eventOf(1, 'SDK error: OpMode stuck in stop()').kind, 'fault');
 });
 
+test('reconnect: the event backlog after DESCRIBE does not duplicate events; events stay in time order', async () => {
+  const {robot, server} = await robotWithDemo();
+  const store = new LM.LiveStore();
+  let client = await connect(server.port, {store});
+  try {
+    robot.t = 0.3;
+    robot.event('PinpointInit: status=READY');
+    client.start();
+    await until(() => client.pending.length === 0 && client.state === 'live', 'subscribed');
+    await until(() => client.run.events.length === 1, 'the backlog');
+    robot.t = 0.5;
+    robot.event('StartPose: from Auto handoff');
+    await until(() => client.run.events.length === 2, 'a live event');
+    client.socket.destroy();
+    await until(() => client.state === 'closed', 'closed');
+    robot.t = 0.7;
+    robot.event('Fault: Pinpoint FAULT_BAD_READ');      // while disconnected: only the backlog has it
+    client = await connect(server.port, {store});
+    const seen = [];
+    client.on('event', e => seen.push(e.text));
+    client.start();
+    await until(() => client.run?.events.length === 3, 'the backlog again');
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(client.run.events.map(e => [e.t, e.text]), [[0.3, 'PinpointInit: status=READY'],
+      [0.5, 'StartPose: from Auto handoff'], [0.7, 'Fault: Pinpoint FAULT_BAD_READ']]);
+    assert.deepEqual(seen, ['Fault: Pinpoint FAULT_BAD_READ'], 'only the new one is announced');
+  } finally {
+    client.socket.destroy();
+    await server.close();
+  }
+  const run = new LM.LiveRun({file: 'x.wpilog'});
+  run.event(2, 'b');
+  run.event(1, 'a');
+  assert.equal(run.event(2, 'b'), null);
+  assert.deepEqual(run.events.map(e => e.text), ['a', 'b']);
+});
+
 test('decimals from DESCRIBE; the status bar battery falls back to the Control Hub, then the shooter supply', () => {
   const run = new LM.LiveRun({file: 'x.wpilog'});
   run.describe([{name: '/Turret/AngleDeg', type: 'double', unit: 'deg', decimals: 2}, {name: '/Robot/BatteryV', type: 'double', unit: 'V'},

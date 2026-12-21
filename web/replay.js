@@ -1,9 +1,16 @@
 'use strict';
-// Match log replay: opens the robot's .wpilog files (diaglib MatchLog, AdvantageScope's format) and shows
-// the run information, the pose on the field, an events timeline and graphs, with a time slider and playback.
-// Reading is in wpilog.js, the layout/events/pose logic in replay-model.js; this file is the page.
+// The viewer: the robot's match logs (.wpilog, diaglib MatchLog, AdvantageScope's format) and live data from
+// the robot (live.js) in the same panels: the run information, the pose on the field, an events timeline and
+// graphs, with a time slider (playback for recordings; pause and scrub back through the buffer live).
+// Reading is in wpilog.js, the layout/events/pose logic in replay-model.js, the live link in live-model.js.
+//
+// A "run" here is what one panel set shows: {name, log, info, phases, enabled, events, pose, raw, target,
+// view, graphable, t0}. `log` is a parsed WPILOG, or live a LiveRun with the same shape (channels,
+// channel(name), start, end, info). t0 is where the slider starts: 0 for a recording, the oldest buffered
+// sample live.
 const RM = window.ReplayModel;
-const replay = {runs: [], run: null, t: 0, timer: null, lastTick: 0, layout: null, charts: [], hidden: new Map()};
+const replay = {mode: 'replay', runs: [], run: null, t: 0, timer: null, lastTick: 0, layout: null, charts: [],
+  hidden: new Map(), follow: true};
 const PHASE_COLORS = {INIT: '#dfe6ea', RUN: '#cfe8dc', STOP: '#f3d9cf'};
 const KIND_COLORS = {fault: '#b63a19', shot: '#007b63', phase: '#142d31', '': '#6a7f83'};
 const BAND_TINTS = ['#cfe8dc', '#f6dccb', '#d6e0f6', '#ecd6e7', '#efe4c4', '#d2e7ec'];
@@ -57,7 +64,7 @@ function prepareRun(name, bytes) {
   const isPose = c => c && c.type === 'struct:Pose2d';
   const pose = isPose(robot) ? RM.poseTrack(robot) : null, raw = RM.rawTrack(log);
   return {
-    name, log, size: log.bytes,
+    name, log, size: log.bytes, t0: 0,
     info: RM.runInfo(log),
     phases: RM.phasesOf(log),
     enabled: RM.enabledIntervals(log),           // [{from, to, auto}]: shaded on every chart
@@ -69,13 +76,23 @@ function prepareRun(name, bytes) {
   };
 }
 
-function showReplay() {
-  session++;                  // app.js: stops any live polling
-  active = false;
+/** Shows the viewer for recordings or live data ('replay' or 'live'). */
+function setViewerMode(mode) {
+  if (replay.mode !== mode) pauseReplay();
+  replay.mode = mode;
+  session++;
   $('setup').hidden = true;
-  $('live').hidden = true;
   $('replay').hidden = false;
+  $('replay').classList.toggle('live', mode === 'live');
   $('failure').textContent = '';
+  $('replayClose').textContent = mode === 'live' ? 'Disconnect' : 'Close recording';
+  $('backToLive').hidden = mode === 'live' || !window.liveConnected?.();
+  $('replayWindow').value = mode === 'live' ? (replay.liveWindow ?? '15') : (replay.replayWindow ?? 'all');
+}
+
+function showReplay() {
+  if (replay.mode === 'live') replay.liveWindow = $('replayWindow').value;
+  setViewerMode('replay');
 }
 
 function closeReplay() {
@@ -84,6 +101,7 @@ function closeReplay() {
   replay.run = null;
   replay.charts = [];
   $('replayGrid').replaceChildren();
+  if (window.liveConnected?.()) return window.backToLive();
   $('replay').hidden = true;
   setup();
 }
@@ -104,7 +122,8 @@ async function openChosen(event, add) {
 }
 $('matchFile').onchange = event => openChosen(event, false);
 $('replayAdd').onchange = event => openChosen(event, true);
-$('replayClose').onclick = closeReplay;
+$('replayClose').onclick = () => replay.mode === 'live' ? window.disconnectLive() : closeReplay();
+$('backToLive').onclick = () => { replay.replayWindow = $('replayWindow').value; window.backToLive(); };
 $('replayRun').onchange = () => selectRun(Number($('replayRun').value));
 
 // ---- One run ------------------------------------------------------------------------------------------
@@ -128,7 +147,45 @@ function selectRun(index) {
   drawReplay();
 }
 
+/**
+ * Live (live.js): shows a run that is still filling. `fresh`: a different run than the one shown (or the
+ * first, or after a recording): everything is rebuilt; otherwise only what changed (new channels join the
+ * layout, new events the list, the field controls when a pose or the raw Pinpoint path appears).
+ */
+function showLiveRun(run, fresh) {
+  if (replay.mode !== 'live') return;
+  fresh = fresh || replay.run !== run;
+  replay.run = run;
+  const names = run.graphable.join('\n'), field = [!!run.pose?.validCount, !!run.raw].join();
+  if (fresh) {
+    $('replayName').textContent = run.name;
+    showRunInfo(run);
+    showFieldControls(run);
+    showEvents();
+    replay.layout = loadLayout(run);
+    replay.hidden = new Map();
+    buildCharts();
+    $('replaySignals').open = $('replaySignals').open && !fresh;
+  } else {
+    if (names !== run.chartedNames) {
+      replay.layout = RM.mergeLayout(replay.layout, run.graphable);
+      buildCharts();
+    }
+    if (field !== run.fieldState) showFieldControls(run);
+    if (run.events.length !== run.shownEvents) showEvents();
+    const info = [run.log.phase, run.log.closed, run.log.revision, Math.floor(run.log.records / 50)].join();
+    if (info !== run.infoState) showRunInfo(run);
+  }
+  run.infoState = [run.log.phase, run.log.closed, run.log.revision, Math.floor(run.log.records / 50)].join();
+  run.chartedNames = names;
+  run.fieldState = field;
+  $('enabledNote').hidden = !run.enabled.length;
+  drawReplay();
+}
+window.showLiveRun = showLiveRun;
+
 function showRunInfo(run) {
+  if (run.live) return window.showLiveRunInfo(run);
   const log = run.log;
   const rows = RM.runInfoRows(log);
   rows.push(['File', run.name + ' · ' + (run.size / 1024).toFixed(0) + ' KiB · ' + log.records.toLocaleString() + ' records']);
@@ -151,15 +208,23 @@ function showRunInfo(run) {
 
 // ---- Transport ----------------------------------------------------------------------------------------
 
+/** Stops playback; live, stops following the robot (the view stays at its time while data keeps coming). */
 function pauseReplay() {
   if (replay.timer !== null) cancelAnimationFrame(replay.timer);
   replay.timer = null;
-  $('replayPlay').textContent = 'Play';
+  if (replay.mode === 'live') replay.follow = false;
+  showTransport();
+}
+
+function showTransport() {
+  $('replayPlay').textContent = replay.mode === 'live' ? (replay.follow ? 'Pause' : 'Go live')
+    : replay.timer !== null ? 'Pause' : 'Play';
+  window.showLiveState?.();
 }
 
 function seek(t) {
   if (!replay.run) return;
-  replay.t = Math.min(Math.max(0, t), replay.run.log.end);
+  replay.t = Math.min(Math.max(replay.run.t0, t), replay.run.log.end);
   drawReplay();
 }
 
@@ -173,11 +238,12 @@ function frame(now) {
 }
 
 $('replayPlay').onclick = () => {
+  if (replay.mode === 'live') return replay.follow ? pauseReplay() : window.goLive();
   if (replay.timer !== null) return pauseReplay();
   if (replay.t >= replay.run.log.end) replay.t = 0;
   replay.lastTick = performance.now();
-  $('replayPlay').textContent = 'Pause';
   replay.timer = requestAnimationFrame(frame);
+  showTransport();
 };
 $('replayPosition').oninput = () => {
   pauseReplay();
@@ -197,7 +263,10 @@ function clock(t) {
 function drawReplay(playing = false) {
   const run = replay.run;
   if (!run || $('replay').hidden) return;
+  if (replay.mode === 'live' && replay.follow) replay.t = run.log.end;
   const t = replay.t;
+  $('replayPosition').min = String(run.t0);
+  $('replayPosition').max = String(run.log.end);
   $('replayPosition').value = String(t);
   $('replayTime').textContent = clock(t) + ' / ' + run.log.end.toFixed(2) + ' s';
   const phase = run.phases[RM.indexAt(run.phases.map(p => p.from), t)];
@@ -225,23 +294,25 @@ function drawTimeline() {
   const ctx = canvas.getContext('2d');
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  const end = run.log.end || 1;
-  const x = t => TIMELINE_LEFT + t / end * (w - TIMELINE_LEFT - TIMELINE_RIGHT);
+  const t0 = run.t0, end = run.log.end > t0 ? run.log.end : t0 + 1;
+  const x = t => TIMELINE_LEFT + (t - t0) / (end - t0) * (w - TIMELINE_LEFT - TIMELINE_RIGHT);
   ctx.font = '12px system-ui';
   ctx.textBaseline = 'middle';
   for (const p of run.phases) {
+    if (p.to < t0) continue;
     ctx.fillStyle = PHASE_COLORS[p.name] ?? '#e8e0f3';
-    ctx.fillRect(x(p.from), 2, Math.max(1, x(p.to) - x(p.from)), 18);
+    ctx.fillRect(x(Math.max(t0, p.from)), 2, Math.max(1, x(p.to) - x(Math.max(t0, p.from))), 18);
     ctx.fillStyle = '#142d31';
     if (x(p.to) - x(p.from) > 60) ctx.fillText(p.name + ' ' + p.from.toFixed(1) + ' s', x(p.from) + 5, 11);
   }
   for (const e of run.events) {
+    if (e.t < t0) continue;
     ctx.fillStyle = KIND_COLORS[e.kind];
     ctx.fillRect(Math.round(x(e.t)), e.kind ? 22 : 26, 1.5, e.kind ? 14 : 8);
   }
   ctx.fillStyle = '#4b6465';
   ctx.textBaseline = 'alphabetic';
-  ctx.fillText('0 s', TIMELINE_LEFT, h - 2);
+  ctx.fillText(+t0.toFixed(1) + ' s', TIMELINE_LEFT, h - 2);
   const label = end.toFixed(1) + ' s';
   ctx.fillText(label, w - TIMELINE_RIGHT - ctx.measureText(label).width, h - 2);
   ctx.strokeStyle = '#176550';
@@ -254,7 +325,8 @@ function drawTimeline() {
 $('timeline').onclick = event => {
   const rect = $('timeline').getBoundingClientRect();
   pauseReplay();
-  seek((event.clientX - rect.left - TIMELINE_LEFT) / (rect.width - TIMELINE_LEFT - TIMELINE_RIGHT) * replay.run.log.end);
+  const t0 = replay.run.t0, end = replay.run.log.end;
+  seek(t0 + (event.clientX - rect.left - TIMELINE_LEFT) / (rect.width - TIMELINE_LEFT - TIMELINE_RIGHT) * (end - t0));
 };
 
 function showEvents() {
@@ -274,7 +346,9 @@ function showEvents() {
     run.buttonTimes.push(e.t);
   });
   list.replaceChildren(...run.buttons);
-  if (!run.buttons.length) list.textContent = run.events.length ? 'No matching events' : 'No events in this log';
+  if (!run.buttons.length) list.textContent = run.events.length ? 'No matching events' : run.live ? 'No events yet' : 'No events in this log';
+  if (run.live && replay.follow) list.scrollTop = list.scrollHeight;
+  run.shownEvents = run.events.length;
   $('eventCount').textContent = run.events.length ? run.buttons.length + ' of ' + run.events.length : '';
   run.activeButton = null;
   markEvent(false);
@@ -356,6 +430,7 @@ function loadRobotSize(run) {
 
 function showFieldControls(run) {
   replay.robot = loadRobotSize(run);
+  replay.robotKey = robotSizeKeyOf(run);
   run.local = run.raw && RM.localView(run.raw, RM.outlineRadius(replay.robot.outline));
   const options = RM.robotSizeOptions(!!RM.outlineFromInfo(run.info));
   $('robotSizeChoice').replaceChildren(...options.map(([value, label]) => new Option(label, value)));
@@ -406,6 +481,7 @@ function showFieldView() {
 }
 $('localPath').onchange = () => {
   replay.run.view = $('localPath').checked ? 'local' : 'field';
+  replay.run.viewChosen = true;
   showFieldView();
   drawField();
 };
@@ -588,7 +664,10 @@ $('resetReplayLayout').onclick = () => {
   buildCharts();
   drawReplay();
 };
-$('replayWindow').onchange = () => drawReplay();
+$('replayWindow').onchange = () => {
+  replay[replay.mode === 'live' ? 'liveWindow' : 'replayWindow'] = $('replayWindow').value;
+  drawReplay();
+};
 
 function shortName(name, title) {
   return name.startsWith('/' + title + '/') ? name.slice(title.length + 2) : name;
@@ -652,7 +731,7 @@ function buildCharts() {
     replay.hidden.set(spec, hidden);
     const legend = element('div', '');
     legend.className = 'legend';
-    const canvas = element('canvas', 'Recorded values of ' + spec.title);
+    const canvas = element('canvas', (run.live ? 'Live values of ' : 'Recorded values of ') + spec.title);
     const message = element('p', channels.length ? '' : 'Empty chart: add a channel above.');
     const chart = {spec, details, canvas, message, channels, entries: [], hidden, base: null, range: null};
     chart.entries = channels.map((channel, i) => {
@@ -700,10 +779,10 @@ const num = v => typeof v === 'bigint' ? Number(v) : v;
 const colorOf = (chart, channel) => colors[chart.channels.indexOf(channel) % colors.length];
 
 function timeRange() {
-  const end = replay.run.log.end || 1, span = $('replayWindow').value;
-  if (span === 'all') return [0, end];
+  const t0 = replay.run.t0, end = replay.run.log.end > t0 ? replay.run.log.end : t0 + 1, span = $('replayWindow').value;
+  if (span === 'all') return [t0, end];
   const s = Number(span);
-  const t1 = Math.max(replay.t, Math.min(s, end));
+  const t1 = Math.max(replay.t, Math.min(t0 + s, end));
   return [t1 - s, t1];
 }
 

@@ -89,18 +89,24 @@
     return 'eclipse.layout.v1:' + (info?.opMode || 'default');
   }
 
-  /** /Events as [{t, text, tag, kind}]; kind is 'fault', 'shot', 'phase' or ''. Tags are "tag: message". */
+  /**
+   * One event {t, text, tag, kind}; kind is 'fault', 'shot', 'phase' or ''. Tags are "tag: message". diaglib's
+   * SDK warnings and errors ("SDK warning: …", "SDK error: …") are faults.
+   */
+  function eventOf(t, text) {
+    const colon = text.indexOf(':');
+    const tag = colon > 0 ? text.slice(0, colon) : text;
+    const kind = /fault|error|fail|reject|warn|crash/i.test(text) ? 'fault'
+      : /^(START|STOP)$/.test(tag) ? 'phase'
+      : /^shot\b|fired|\bfeed/i.test(text) ? 'shot' : '';
+    return {t, text, tag, kind};
+  }
+
+  /** /Events as [{t, text, tag, kind}] (see eventOf). */
   function eventsOf(log) {
     const channel = log.channel('/Events');
     if (!channel) return [];
-    return channel.values.map((text, i) => {
-      const colon = text.indexOf(':');
-      const tag = colon > 0 ? text.slice(0, colon) : text;
-      const kind = /fault|error|fail|reject|warn/i.test(text) ? 'fault'
-        : /^(START|STOP)$/.test(tag) ? 'phase'
-        : /^shot\b|fired|\bfeed/i.test(text) ? 'shot' : '';
-      return {t: channel.times[i], text, tag, kind};
-    });
+    return channel.values.map((text, i) => eventOf(channel.times[i], text));
   }
 
   /** /Robot/Phase as [{name, from, to}] (the last phase runs to the end of the log). */
@@ -149,6 +155,31 @@
       add(start, to, autoAt(start));
     }
     return out;
+  }
+
+  /**
+   * Enabled time from the phases, as diaglib's MatchLog writes /DriverStation/Enabled: true from RUN until
+   * INIT or STOP (a phase the code sets in between keeps it). For live data, where the DriverStation keys are
+   * not channels. `auto`: true for an Autonomous (the whole enabled time is tinted), false or null otherwise.
+   */
+  function enabledFromPhases(phases, end, auto = null) {
+    const out = [];
+    let from = null;
+    for (const p of phases) {
+      if (p.name === 'RUN' && from === null) from = p.from;
+      else if ((p.name === 'STOP' || p.name === 'INIT') && from !== null) {
+        if (p.from > from) out.push({from, to: p.from, auto: auto === true});
+        from = null;
+      }
+    }
+    if (from !== null && end > from) out.push({from, to: end, auto: auto === true});
+    return out;
+  }
+
+  /** true for an Autonomous, false for a TeleOp, null when the run information does not say (its "mode"). */
+  function autonomousOf(info) {
+    const mode = String(info?.mode ?? '').toUpperCase();
+    return mode.startsWith('AUTO') ? true : mode.startsWith('TELE') ? false : null;
   }
 
   /** Index of the last time at or before t in a sorted array, or -1. */
@@ -533,7 +564,7 @@
   const api = {groupOf, isInfoChannel, graphKind, graphable, defaultLayout, validLayout, mergeLayout, layoutKey,
     DEFAULT_HIDDEN_GROUPS, hiddenByDefault, enabledIntervals, robotRowText,
     formatNumber, exactValue, niceStep, axisTicks, timeTicks, AXIS_CHARS,
-    eventsOf, phasesOf, sinceRun, indexAt, poseTrack, lastValid, runInfoRows, loggerRows, formatValue,
+    eventOf, eventsOf, phasesOf, sinceRun, enabledFromPhases, autonomousOf, indexAt, poseTrack, lastValid, runInfoRows, loggerRows, formatValue,
     runInfo, robotName, outlineFromInfo, centredOutline, customSize, robotSizeOptions, robotSizeKey, validRobotSize,
     robotOutline, outlineCaption, outlineRect, outlineRadius, rawTrack, defaultFieldView, localView, localTransform,
     METERS_PER_INCH, FIELD_INCHES, LAYOUT_FORMAT, HELIOS, FTC_MAX_INCHES, ROBOT_SIZE_CHOICES, RAW_CHANNELS,

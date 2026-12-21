@@ -1,10 +1,12 @@
 # EclipseDashboard 0.3.0
 
-EclipseDashboard is a lightweight desktop diagnostics app built by FTC Team 30618 Eclipse. Connect to a robot running [DiagServer 0.3.0](https://github.com/Tawasaw/DiagServer) to load its graphs and tuning controls automatically.
+EclipseDashboard is a lightweight desktop diagnostics app built by FTC Team 30618 Eclipse. Connect to a robot running [diaglib 1.0](https://github.com/Tawasaw/DiagServer) (its live server speaks DiagServer protocol 3) to see every channel and tunable the OpMode declares, with no schema files.
 
 ## Features
-- Live plotting for robot variables and telemetry 
-- Live tuning for robot variables
+- Live plotting of every channel the OpMode declares, one chart per channel group, with pause and scrub-back
+- Live tuning of the OpMode's tunables, kept in step with the robot
+- A status bar: battery, loop time, link round trip, OpMode and phase, dropped lines, SDK warnings and errors
+- The live field view: the robot's pose and path, the same drawing as the replay
 - Logging and data storage for offline data analysis
 - Replay of the robot’s match logs (`.wpilog`): the pose on the field, an events timeline and graphs
 - Real-time streaming and recording of Limelight camera and metrics
@@ -20,17 +22,23 @@ EclipseDashboard is a lightweight desktop diagnostics app built by FTC Team 3061
    | Windows x64 | `.exe` installer |
    | Debian or Ubuntu x64 | `.deb` package |
 
-2. **Prepare the robot.** Join the robot’s Wi-Fi on your laptop. On the Driver Station, select a diagnostics-enabled OpMode and press **INIT**. You can also connect after **START**. To capture the start of a run, connect during INIT.
-3. **Connect.** Open EclipseDashboard, enter the robot IP address, and click **Connect**. The default is `192.168.43.1` on TCP port `5599`. If your team uses `192.168.49.1`, select that address. The app remembers the last successful connection.
+2. **Prepare the robot.** The robot needs diaglib 1.0 with its live server on: run the **Enable DiagServer** OpMode once (TeleOp list, group `diaglib`; the choice is saved on the robot; **Disable DiagServer** turns it off for competition). Join the robot’s Wi-Fi on your laptop. You can connect at any time: between OpModes the dashboard waits, and it follows each OpMode from INIT to STOP.
+3. **Connect.** Open EclipseDashboard, enter the robot IP address, and click **Connect**. The default is `192.168.43.1` on TCP port `5599`. If your team uses `192.168.49.1`, select that address. The app remembers the last successful connection. A robot with an older diaglib (protocol 2, the YAML `DiagServer`) gets a message saying so: update TeamCode to diaglib 1.0.
 
 ## Using the dashboard
 
-| View | What you can do |
+Live data and recorded match logs open in the same view, so they look the same: the field, the events, the run information and the graphs, with a time slider.
+
+| Part | What you can do |
 | --- | --- |
-| **Graphs** | See the last 15 seconds of telemetry for each graph. Click a title to collapse the graph, drag its handle to reorder it, or click a size icon to resize it. Click a legend entry to hide or restore an individual curve. |
-| **All signals** | Search by field name to see its latest value and unit, including fields omitted from graphs. |
-| **Tune** | Enter a value within the displayed range and click **Apply**. For example, the BIOBUZZ LED test registers `diag_ledcolor` with a range of 0 to 1. |
-| **Camera** | Watch the Limelight preview in the same scrolling workspace as the graphs and tuning controls. |
+| **Status bar** | Always on top: the connection (**Connected**, or **Disconnected** with the reason and a **Reconnect** button), the OpMode and its phase (INIT, RUN, STOP or the code’s own), the battery (`/Robot/BatteryV`), the loop time (`/Robot/LoopMs`, the mean of the last second), the link round trip (a `PING` every second), the DATA rate, the lines the robot **dropped** because the laptop fell behind, and the SDK’s warning or error when there is one (`/Robot/SdkWarning`, `/Robot/SdkError`). |
+| **Pause and scrub** | **Pause** (or Space) stops the view while the data keeps coming; drag the slider, click the phase strip, an event or a graph to look back through the buffer (the last 10 minutes of each run). **Go live** follows the robot again. At **STOP** the view freezes on the run that just ended, so you can look at it; the next **START** (or **Go live**) resumes. A disconnect keeps everything received on screen. |
+| **Field** | `/Odometry/Robot` on the field with its trail, the robot outline and `/Auto/Target`, as in the replay; the local Pinpoint path when there is no field pose. Live, the outline is the **Robot size** setting (the robot’s size comes in the log’s header, which the live link does not carry yet). |
+| **Events** | Everything the OpMode logs on `/Events` as it happens (START, STOP, tunes, shots, faults, SDK warnings and errors). Filter by text or show faults only. |
+| **Run** | The OpMode, alliance, build, phase, start time and log file name from the robot, the diaglib version, the description revision and the rate. |
+| **Tune** | Every tunable with its value now (rounded readably; hover for the exact value and the value at declaration), its range, and an editor: type a value and click **Apply** (or Enter). A value outside the range is refused before it is sent; the robot’s own answers (unknown, invalid, range, read-only) show beside the editor. Values another laptop or the robot code sets come in as they change. When tuning is off on the robot the editors are greyed. **Commands** (heartbeats and the like) are listed apart, closed by default: they are sent, not tuned values. |
+| **Graphs** | One chart per channel group (`/Shot/RpmTarget` goes to **Shot**); numbers are lines, booleans and text bands under them. Show the last 15 or 60 seconds or the whole buffer. The background is shaded while the robot is enabled (RUN to STOP live; `/DriverStation/Enabled` in a log) and tinted for Auto when the log says so. Click a legend entry to hide a curve. Rearranging charts works as in the replay (see **Regrouping graphs**); the layout is saved per OpMode and is the same live and on recordings. |
+| **Camera** | The Limelight preview when the robot runs a camera tunnel, **Open Limelight web UI**, and raw video recording. |
 
 This recording shows live motor benchmark telemetry, including power, shaft speed, current, and voltage.
 
@@ -40,24 +48,19 @@ This recording shows live motor benchmark telemetry, including power, shaft spee
 
 ## What the robot needs
 
-The OpMode must start DiagServer and publish telemetry. To enable automatic layout discovery, include the library in `TeamCode/build.gradle` and deploy TeamCode to the robot. [DiagServer setup and examples](https://github.com/Tawasaw/DiagServer)
+diaglib 1.0 in `TeamCode/build.gradle`, an OpMode that opens a `MatchLog`, and the live server turned on (**Enable DiagServer**). [diaglib setup and examples](https://github.com/Tawasaw/DiagServer)
 
-```gradle
-implementation 'com.eclipse30618.ftc:diaglib:0.3.0'
-```
-
-- **Graphs** come from the OpMode’s grouped JSON schema in `TeamCode/src/main/assets/configs/`. Use `"graph": false` for fields such as `run_id` that belong in the CSV but do not need a plot.
-- **Tuning controls** come from settings registered in Java. Registering `diag_ledcolor` in the LED OpMode is enough for it to appear under **Tune**.
+- **Channels** are what the OpMode declares on its `MatchLog`; the dashboard gets the list from the robot (`DESCRIBE`) and charts each group. Channels declared later (a new description revision) join their group’s chart.
+- **Tunables** are the `MatchLog` tunables; their range and read-only state come from the robot.
+- **Protocol:** DiagServer `docs/protocol.md` (version 3). Protocol 2 robots (the YAML `DiagServer`, `SchemaDiagBus`) are not supported any more.
 
 ## CSV logs
 
-Logging starts when the laptop receives its first telemetry sample. Click **Open runs folder** to find the CSV in `Documents/EclipseDashboard/Runs/`. Each row includes the laptop arrival time (`host_ts_ms`) and the subscribed robot fields. Open it in a spreadsheet to review the run.
-
-The CSV is for spreadsheets; the replay opens the robot’s own match logs instead (see below). A change in `run_id` starts a new CSV. If the OpMode omits a numeric run ID, the filename uses `session`. A CSV and a video from the same run share a filename prefix, for example:
+The live data is also written as CSV, for spreadsheets, from the first sample of each run. Click **Open runs folder** to find it in `Documents/EclipseDashboard/Runs/`. Each row has the laptop arrival time (`host_ts_ms`), the robot’s time (`robot_t_us`, microseconds since the robot’s log opened, the same clock as its `.wpilog`), then every channel. A new robot log (the next OpMode), or a new channel list, starts a new CSV named after the robot’s log file. The robot’s own `.wpilog` is the full record (every value, not samples); the replay opens those. A CSV and a video from the same run share a filename prefix, for example:
 
 ```text
-diag_1793259000_1793259000123_1.csv
-diag_1793259000_1793259000123_1.1793259001456.mkv
+diag_2026_12_20__14_03_11__Qual2_TeleOp_1793259000123_1793258990000.csv
+diag_2026_12_20__14_03_11__Qual2_TeleOp_1793259000123_1793258990000.1793259001456.mkv
 ```
 
 ## Match log replay
@@ -88,8 +91,8 @@ The match CSV replay of earlier versions is gone: open the robot’s `.wpilog` f
 
 ## Limelight preview and recording
 
-1. In the OpMode, start the Limelight tunnels and pass the tunnel manager to `SchemaDiagBus` so the dashboard receives its preview and recording ports.
-2. Open **Camera** to see the preview. Click **Open Limelight web UI** to open the tunneled camera interface in your default browser. The app uses the robot IP you connected to, with port `5800` for preview, `5801` for the web UI, and `5802` for the raw stream.
+1. In the OpMode, start the Limelight tunnels (`LimelightTunnelManager`): the robot then lists the camera in its description, with its preview and recording ports.
+2. The **Limelight preview** panel shows the preview. Click **Open Limelight web UI** to open the tunneled camera interface in your default browser. The app uses the robot IP you connected to, with port `5800` for preview (shared on the robot with AdvantageScope’s live RLOG; the camera’s HTTP requests still reach it), `5801` for the web UI, and `5802` for the raw stream.
 3. To save video, install FFmpeg on the laptop and make sure the desktop app can find `ffmpeg` on its `PATH`. Click **Record raw video**. If telemetry has not arrived yet, the app waits for the first CSV to open.
 4. When the status shows **Recording**, the app is writing the raw video stream to disk. Click **Stop recording**, then **Open runs folder** to find the Matroska (`.mkv`) clip beside its CSV. If the run ID changes while recording, the app starts a new clip.
 
@@ -105,12 +108,14 @@ npm run dev
 Run the tests and build a native installer with:
 
 ```sh
-npm test                                              # match log reader and replay (Node's test runner)
+npm test                                              # live client, match log reader and replay (Node's test runner)
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 npm run build
 ```
 
 `npm test` reads diaglib’s golden file (`test/data/all-types.wpilog`), every cut-off copy of it, a cut-off robot log and synthetic logs made by `node test/support/synthetic-auto.js test/data`: an Auto with a moving pose (`synthetic-auto.wpilog`), the same with the Helios `robot.*` size and the raw Pinpoint channels (`synthetic-helios.wpilog`), and the same drive with no field pose (`synthetic-local.wpilog`, the local path view). Open them in the app to try the field replay. Set `WPILOG_REAL` to a folder with full robot logs to test those too.
+
+The live client is tested end to end against a fake protocol-3 robot (`test/support/fake-robot.js`, written from DiagServer’s `docs/protocol.md`) over TCP on `127.0.0.1`: DESCRIBE and new revisions, DATA, SET with every reply, TUNE, EVENT, RUN, DROPPED, PING, STOP and the next OpMode, reconnects and protocol-2 robots. `test/support/fake-backend.js` puts the same fake robot behind the page, so the live view can be opened in a browser without the desktop app (load `fake-robot.js` and `fake-backend.js` before the page’s scripts, then call `fakeRun(0, 20)` to drive a demo Auto). `cargo test` covers the Rust side: line framing, the CSV log, the line queue and one socket round trip.
 
 Local bundles appear under `src-tauri/target/release/bundle/`. GitHub Actions runs the tests and builds installers on all three platforms for pushes to main, pull requests, and manual runs. [CI workflow](.github/workflows/build.yml)
 
@@ -118,11 +123,14 @@ Local bundles appear under `src-tauri/target/release/bundle/`. GitHub Actions ru
 
 ```text
 web/                        Desktop interface
+web/live-model.js           Live client: protocol 3 (DESCRIBE, DATA, SET, EVENT, RUN, TUNE, PING...)
+web/live.js                 Live view: status bar, tunables, camera, pause and freeze at STOP
+web/backend.js              The desktop backend's commands (or a stand-in for testing)
 web/wpilog.js               WPILOG reader (no dependencies)
-web/replay-model.js         Replay layout, events, phases and poses
-web/replay.js               Match log replay page
-test/                       Reader and replay tests, test data, a test-only WPILOG writer
-src-tauri/src/main.rs       Robot connection, CSV logging, and video recording
+web/replay-model.js         Layout, events, phases, poses and number formatting
+web/replay.js               The viewer for recordings and live data
+test/                       Live, reader and replay tests, test data, a test-only WPILOG writer, a fake robot
+src-tauri/src/main.rs       Robot connection (lines both ways), CSV logging, and video recording
 src-tauri/icons/            App icon source and platform icons
 docs/                       Connection screenshot and demo recording
 .github/workflows/build.yml Platform tests, builds, and downloadable installers

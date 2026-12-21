@@ -555,6 +555,27 @@ fn open_runs(app: tauri::AppHandle) -> Result<()> {
     Ok(())
 }
 
+/// Saves an exported layout (an AdvantageScope layout file) in Documents/EclipseDashboard/Layouts.
+#[tauri::command]
+fn save_layout(name: String, text: String, app: tauri::AppHandle) -> Result<String> {
+    let dir = app
+        .path()
+        .document_dir()
+        .map_err(|e| e.to_string())?
+        .join("EclipseDashboard")
+        .join("Layouts");
+    fs::create_dir_all(&dir).map_err(ioerr)?;
+    let path = dir.join(layout_file_name(&name));
+    fs::write(&path, text).map_err(ioerr)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// "Qual2 TeleOp layout.json" → "Qual2_TeleOp_layout.json": a plain .json name in the layouts folder.
+fn layout_file_name(name: &str) -> String {
+    let stem = name.strip_suffix(".json").unwrap_or(name);
+    format!("{}.json", safe_name(stem))
+}
+
 #[tauri::command]
 fn open_limelight_web_ui(state: State<Shared>) -> Result<()> {
     let ip = state
@@ -596,6 +617,7 @@ fn main() {
             poll,
             record,
             open_runs,
+            save_layout,
             open_limelight_web_ui
         ])
         .run(tauri::generate_context!())
@@ -691,6 +713,8 @@ mod tests {
         assert_eq!(safe_name("2026_12_20__Red Alliance"), "2026_12_20__Red_Alliance");
         assert_eq!(safe_name("../.."), "_");
         assert_eq!(safe_name(""), "run");
+        assert_eq!(layout_file_name("Qual2 TeleOp layout.json"), "Qual2_TeleOp_layout.json");
+        assert_eq!(layout_file_name("../x"), "_x.json");
     }
 
     #[test]

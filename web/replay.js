@@ -136,10 +136,10 @@ function selectRun(index) {
   $('replayPosition').max = String(run.log.end);
   replay.t = run.log.end;
   showRunInfo(run);
+  replay.layout = loadLayout(run);
+  applyFieldSources(run);
   showFieldControls(run);
   showEvents();
-  replay.layout = loadLayout(run);
-  replay.hidden = new Map();
   buildCharts();
   $('enabledNote').hidden = !run.enabled.length;
   $('replaySignals').open = false;
@@ -160,10 +160,10 @@ function showLiveRun(run, fresh) {
   if (fresh) {
     $('replayName').textContent = run.name;
     showRunInfo(run);
+    replay.layout = loadLayout(run);
+    applyFieldSources(run);
     showFieldControls(run);
     showEvents();
-    replay.layout = loadLayout(run);
-    replay.hidden = new Map();
     buildCharts();
     $('replaySignals').open = $('replaySignals').open && !fresh;
   } else {
@@ -171,7 +171,8 @@ function showLiveRun(run, fresh) {
       replay.layout = RM.mergeLayout(replay.layout, run.graphable);
       buildCharts();
     }
-    if (field !== run.fieldState) showFieldControls(run);
+    if (field !== run.fieldState) { applyFieldSources(run); showFieldControls(run); }
+    else if (run.pathName !== window.fieldSourcesOf(run).path) applyFieldSources(run);
     if (run.events.length !== run.shownEvents) showEvents();
     const info = [run.log.phase, run.log.closed, run.log.revision, Math.floor(run.log.records / 50)].join();
     if (info !== run.infoState) showRunInfo(run);
@@ -475,8 +476,9 @@ function showFieldView() {
   $('fieldCaption').textContent = local
     ? 'Inches from the first Pinpoint reading. +X is where the robot faced at INIT (to the right), +Y its left (up). ' +
       'Dashed blue: /Pinpoint/RawXIn, RawYIn, RawHeadingDeg.'
-    : 'Pedro frame in inches, origin in the red audience corner. Blue: /Odometry/Robot; purple: /Auto/Target. ' +
-      'Gaps are missing (NaN) poses.';
+    : 'Pedro frame in inches, origin in the red audience corner. Blue: ' + (run.poseName || '/Odometry/Robot') +
+      '; purple: /Auto/Target' + (run.pathName ? '; dashed orange: ' + run.pathName + ' (the planned path)' : '') +
+      '. Gaps are missing (NaN) poses.';
   $('robotSize').hidden = !(local || run.pose?.validCount);
 }
 $('localPath').onchange = () => {
@@ -514,9 +516,11 @@ function drawField() {
   const t = replay.t, blue = '#0567c6', green = '#007e67', purple = '#803eb0';
   const track = run.pose;
   if (!track) {
-    $('poseInfo').textContent = 'No /Odometry/Robot pose in this log';
+    drawPlannedPath(c, run, t);
+    $('poseInfo').textContent = run.live ? 'No pose channel' : 'No pose in this log';
     return;
   }
+  drawPlannedPath(c, run, t);
   const end = RM.indexAt(track.times, t);
   c.lineWidth = 3;
   c.strokeStyle = blue;
@@ -570,6 +574,38 @@ function drawField() {
   else parts.push('No valid position yet');
   if (goal) parts.push('target X ' + goal.x.toFixed(1) + ', Y ' + goal.y.toFixed(1) + ', ' + goal.heading.toFixed(0) + '°');
   $('poseInfo').textContent = parts.join(' · ');
+}
+
+const ORANGE = '#d9730d';
+/** The planned path (a struct:Pose2d[] channel, e.g. /Auto/Path) as it was at t: a dashed line through its poses. */
+function drawPlannedPath(c, run, t) {
+  const poses = run.pathChannel ? RM.pathAt(run.pathChannel, t) : [];
+  run.plannedCount = poses.length;
+  if (!poses.length) return;
+  c.save();
+  c.strokeStyle = ORANGE;
+  c.globalAlpha = 0.85;
+  c.lineWidth = 2.5;
+  c.setLineDash([10, 7]);
+  c.lineJoin = 'round';
+  c.beginPath();
+  poses.forEach((p, i) => i ? c.lineTo(FX(p.x), FY(p.y)) : c.moveTo(FX(p.x), FY(p.y)));
+  c.stroke();
+  c.setLineDash([]);
+  for (const p of poses) {
+    c.fillStyle = 'white';
+    c.beginPath();
+    c.arc(FX(p.x), FY(p.y), 4.5, 0, 2 * Math.PI);
+    c.fill();
+    c.stroke();
+    // A tick along the pose's heading.
+    const a = p.heading * Math.PI / 180;
+    c.beginPath();
+    c.moveTo(FX(p.x), FY(p.y));
+    c.lineTo(FX(p.x) + 12 * Math.cos(a), FY(p.y) - 12 * Math.sin(a));
+    c.stroke();
+  }
+  c.restore();
 }
 
 // The local path: the Pinpoint's own frame (zeroed at INIT) on a plain inch grid centred on the start, in
@@ -641,26 +677,154 @@ function drawLocal(run, c) {
 
 const layoutKeyOf = run => RM.layoutKey(run.log.info ?? run.log.metadata);
 
+const AS = window.AsLayout;
+const oldLayoutKeyOf = run => RM.oldLayoutKey(run.log.info ?? run.log.metadata);
+
+/**
+ * The layout for a run's OpMode: the saved AdvantageScope file (the working copy, one per OpMode on this
+ * computer), or one saved by 0.3.0 in the old format, merged with the run's channels; the groups without one.
+ */
 function loadLayout(run) {
-  let stored = null;
-  try { stored = JSON.parse(saved(layoutKeyOf(run)) || 'null'); } catch { stored = null; }
-  return RM.mergeLayout(stored, run.graphable);
+  let layout = null;
+  try {
+    const file = JSON.parse(saved(layoutKeyOf(run)) || 'null');
+    if (file) layout = AS.fromAdvantageScope(file);
+  } catch { layout = null; }
+  if (!layout) {
+    try { layout = JSON.parse(saved(oldLayoutKeyOf(run)) || 'null'); } catch { layout = null; }
+  }
+  return RM.mergeLayout(layout, run.graphable);
+}
+
+/** The run's channel types (for the AdvantageScope sources of new chart entries). */
+function channelTypes(run) {
+  return new Map([...run.log.channels.values()].map(c => [c.name, c.type]));
+}
+
+/** The layout as an AdvantageScope file; it becomes the layout's base, so tab ids stay from save to save. */
+function layoutFile(run, layout) {
+  const file = AS.toAdvantageScope(layout, channelTypes(run), window.fieldSourcesOf(run));
+  layout.base = JSON.parse(JSON.stringify(file));
+  delete layout.base[AS.EXTRA];
+  return file;
+}
+
+function saveLayout() {
+  const run = replay.run;
+  if (!run || !replay.layout) return;
+  save(layoutKeyOf(run), JSON.stringify(layoutFile(run, replay.layout)));
 }
 
 function changeLayout(change) {
   change(replay.layout);
-  save(layoutKeyOf(replay.run), JSON.stringify(replay.layout));
+  saveLayout();
   buildCharts();
   drawReplay();
 }
+
+$('exportLayout').onclick = async () => {
+  const run = replay.run;
+  if (!run) return;
+  const text = AS.layoutText(layoutFile(run, replay.layout));
+  const opMode = run.log.info?.opMode || run.log.metadata?.opMode || 'EclipseDashboard';
+  const name = opMode.replace(/[^\w .-]+/g, '_').trim() + ' layout.json';
+  try {
+    if (window.Backend?.saveLayout) {
+      const path = await window.Backend.saveLayout(name, text);
+      $('layoutInfo').textContent = 'Saved ' + path + ' (AdvantageScope: File → Import Layout…)';
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], {type: 'application/json'}));
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      $('layoutInfo').textContent = 'Downloaded ' + name;
+    }
+    $('layoutInfo').hidden = false;
+    notifyReplay('');
+  } catch (e) {
+    notifyReplay('Could not save the layout: ' + (e?.message ?? e));
+  }
+};
+
+$('importLayout').onchange = async event => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  const run = replay.run;
+  if (!file || !run) return;
+  try {
+    const layout = AS.fromAdvantageScope(JSON.parse(await file.text()));
+    if (replay.run !== run) return;
+    if (layout.robotSize) save(robotSizeKeyOf(run), JSON.stringify(layout.robotSize));
+    replay.layout = RM.mergeLayout(layout, run.graphable);
+    saveLayout();
+    applyFieldSources(run);
+    showFieldControls(run);
+    buildCharts();
+    drawReplay();
+    const shown = replay.charts.length, total = replay.layout.charts.length;
+    $('layoutInfo').textContent = file.name + ': ' + total + (total === 1 ? ' chart' : ' charts') +
+      (shown < total ? ' (' + (total - shown) + ' for channels this run does not have)' : '') + ', now the layout of ' +
+      (run.log.info?.opMode || 'this OpMode');
+    $('layoutInfo').hidden = false;
+    notifyReplay('');
+  } catch (e) {
+    notifyReplay(file.name + ': ' + (e instanceof SyntaxError ? 'not a JSON file' : e.message));
+  }
+};
+
+// ---- Field sources: the pose and the planned path (the layout's 2D Field tab) -------------------------
+
+/** The field's pose and path channels for a run: the layout's choice, else the defaults (RM.fieldSources). */
+window.fieldSourcesOf = run => {
+  const src = RM.fieldSources(run.log, replay.layout?.field);
+  if (replay.layout?.field?.path === '') src.path = null;        // "(none)" chosen
+  return src;
+};
+
+/** Sets the run's pose track and path channel from the layout's field sources. */
+function applyFieldSources(run) {
+  const src = window.fieldSourcesOf(run);
+  if (!run.live) {
+    if (src.pose !== run.poseName) run.pose = src.pose ? RM.poseTrack(run.log.channel(src.pose)) : null;
+    if (!run.viewChosen) run.view = RM.defaultFieldView(run.pose, run.raw);
+  }
+  run.poseName = src.pose;
+  run.pathName = src.path;
+  run.pathChannel = src.path ? run.log.channel(src.path) : null;
+  showFieldSources(run);
+}
+
+function showFieldSources(run) {
+  const of = type => [...run.log.channels.values()].filter(c => c.type === type).map(c => c.name);
+  const poses = of('struct:Pose2d'), paths = of('struct:Pose2d[]');
+  $('poseSource').replaceChildren(...(poses.length ? poses.map(n => new Option(n, n)) : [new Option('(none)', '')]));
+  $('poseSource').value = run.poseName ?? '';
+  $('pathSource').replaceChildren(new Option('(none)', ''), ...paths.map(n => new Option(n, n)));
+  $('pathSource').value = run.pathName ?? '';
+  $('fieldSources').hidden = poses.length < 2 && !paths.length;
+}
+
+function changeFieldSources() {
+  const run = replay.run;
+  replay.layout.field = {pose: $('poseSource').value || null, path: $('pathSource').value};
+  saveLayout();
+  applyFieldSources(run);
+  showFieldView();
+  drawField();
+}
+$('poseSource').onchange = changeFieldSources;
+$('pathSource').onchange = changeFieldSources;
 
 $('newChart').onclick = () => changeLayout(layout =>
   layout.charts.push({title: 'Chart ' + (layout.charts.length + 1), channels: [], size: 'standard'}));
 $('resetReplayLayout').onclick = () => {
   const run = replay.run;
   try { localStorage.removeItem(layoutKeyOf(run)); } catch {}
+  try { localStorage.removeItem(oldLayoutKeyOf(run)); } catch {}
   replay.layout = RM.defaultLayout(run.graphable);
-  replay.hidden = new Map();
+  $('layoutInfo').hidden = true;
+  applyFieldSources(run);
   buildCharts();
   drawReplay();
 };
@@ -727,8 +891,7 @@ function buildCharts() {
     add.onchange = () => { if (add.value) changeLayout(() => spec.channels.push(add.value)); };
     actions.append(earlier, later, title, add, remove);
 
-    const hidden = replay.hidden.get(spec) ?? new Set();
-    replay.hidden.set(spec, hidden);
+    const hidden = new Set(spec.hidden ?? []);
     const legend = element('div', '');
     legend.className = 'legend';
     const canvas = element('canvas', (run.live ? 'Live values of ' : 'Recorded values of ') + spec.title);
@@ -746,6 +909,8 @@ function buildCharts() {
       button.onclick = () => {
         if (!hidden.delete(channel.name)) hidden.add(channel.name);
         button.setAttribute('aria-pressed', String(!hidden.has(channel.name)));
+        spec.hidden = [...hidden];         // saved with the layout (AdvantageScope's "visible")
+        saveLayout();
         drawReplayChart(chart);
       };
       const drop = element('button', '×');

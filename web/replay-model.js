@@ -49,17 +49,30 @@
     return {format: LAYOUT_FORMAT, version: 1, charts: [...charts.values()], known: [...names]};
   }
 
-  /** Checks a saved layout; returns a clean copy or null. */
+  /**
+   * Checks a layout; returns a clean copy or null. Besides the charts it keeps what an AdvantageScope layout
+   * brings (as-layout.js): each chart's hidden curves and tab id, the field's pose and path sources, `fixed`
+   * (imported without our extras: new channels get no charts), the imported file (`base`) and the robot size.
+   */
   function validLayout(value) {
     if (!value || typeof value !== 'object' || value.format !== LAYOUT_FORMAT || !Array.isArray(value.charts)) return null;
     const sizes = ['standard', 'wide', 'tall', 'large'];
+    const strings = a => Array.isArray(a) ? a.filter(n => typeof n === 'string') : [];
     const charts = [];
     for (const c of value.charts) {
       if (!c || typeof c.title !== 'string' || !Array.isArray(c.channels) || !c.channels.every(n => typeof n === 'string')) return null;
-      charts.push({title: c.title, channels: [...new Set(c.channels)], size: sizes.includes(c.size) ? c.size : 'standard'});
+      const chart = {title: c.title, channels: [...new Set(c.channels)], size: sizes.includes(c.size) ? c.size : 'standard'};
+      if (Array.isArray(c.hidden) && c.hidden.length) chart.hidden = [...new Set(strings(c.hidden))];
+      if (typeof c.uuid === 'string' && c.uuid) chart.uuid = c.uuid;
+      charts.push(chart);
     }
-    const known = Array.isArray(value.known) ? value.known.filter(n => typeof n === 'string') : [];
-    return {format: LAYOUT_FORMAT, version: 1, charts, known};
+    const layout = {format: LAYOUT_FORMAT, version: 1, charts, known: strings(value.known)};
+    const f = value.field;
+    if (f && typeof f === 'object') layout.field = {pose: typeof f.pose === 'string' ? f.pose : null, path: typeof f.path === 'string' ? f.path : null};
+    if (value.fixed === true) layout.fixed = true;
+    if (value.base && typeof value.base === 'object') layout.base = value.base;
+    if (value.robotSize && typeof value.robotSize === 'object') layout.robotSize = value.robotSize;
+    return layout;
   }
 
   /**
@@ -70,6 +83,7 @@
   function mergeLayout(saved, names) {
     const layout = validLayout(saved);
     if (!layout) return defaultLayout(names);
+    if (layout.fixed) return layout;            // an AdvantageScope layout as it was made: nothing added
     const known = new Set(layout.known);
     layout.charts.forEach(c => c.channels.forEach(n => known.add(n)));
     for (const name of names) {
@@ -84,9 +98,38 @@
     return layout;
   }
 
-  /** localStorage key for a layout: one per OpMode. */
+  /** localStorage key for a layout (an AdvantageScope layout file since E2): one per OpMode. */
   function layoutKey(info) {
+    return 'eclipse.layout.v2:' + (info?.opMode || 'default');
+  }
+
+  /** The key layouts were saved under before they were AdvantageScope files (read once, then saved as v2). */
+  function oldLayoutKey(info) {
     return 'eclipse.layout.v1:' + (info?.opMode || 'default');
+  }
+
+  /**
+   * The field's sources in a log or live run: {pose, path} channel names. The layout's choice when that
+   * channel is there with the right type, else /Odometry/Robot and /Auto/Path, else the first channel of
+   * the type (struct:Pose2d, struct:Pose2d[]); null when there is none.
+   */
+  function fieldSources(log, field) {
+    const ofType = (choice, preferred, type) => {
+      const ok = name => name && log.channel(name)?.type === type;
+      if (ok(choice)) return choice;
+      if (ok(preferred)) return preferred;
+      for (const c of log.channels.values()) if (c.type === type && !c.name.startsWith('/.schema/')) return c.name;
+      return null;
+    };
+    return {pose: ofType(field?.pose, '/Odometry/Robot', 'struct:Pose2d'), path: ofType(field?.path, '/Auto/Path', 'struct:Pose2d[]')};
+  }
+
+  /** The planned path at t: the latest pose array at or before t, in inches and degrees ([] before one). */
+  function pathAt(channel, t) {
+    const poses = channel?.valueAt(t);
+    if (!Array.isArray(poses)) return [];
+    return poses.filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))
+      .map(p => ({x: p.x / METERS_PER_INCH, y: p.y / METERS_PER_INCH, heading: p.heading * 180 / Math.PI}));
   }
 
   /**
@@ -484,6 +527,8 @@
     if (typeof v === 'number' || typeof v === 'bigint') s = formatNumber(v);
     else if (typeof v === 'boolean') s = v ? 'true' : 'false';
     else if (typeof v === 'string') s = v;
+    else if (Array.isArray(v) && v.length && v.every(p => p && typeof p === 'object' && 'heading' in p && 'x' in p))
+      s = v.length + (v.length === 1 ? ' pose' : ' poses');
     else if (Array.isArray(v)) s = '[' + v.map(x => formatValue(x)).join(', ') + ']';
     else if (v instanceof Uint8Array) s = v.length + ' bytes';
     else if (typeof v === 'object' && 'heading' in v && 'x' in v)
@@ -561,7 +606,7 @@
     return stepLabels(values, step, 12).map((label, i) => ({v: values[i], label: label + ' s'}));
   }
 
-  const api = {groupOf, isInfoChannel, graphKind, graphable, defaultLayout, validLayout, mergeLayout, layoutKey,
+  const api = {groupOf, isInfoChannel, graphKind, graphable, defaultLayout, validLayout, mergeLayout, layoutKey, oldLayoutKey, fieldSources, pathAt,
     DEFAULT_HIDDEN_GROUPS, hiddenByDefault, enabledIntervals, robotRowText,
     formatNumber, exactValue, niceStep, axisTicks, timeTicks, AXIS_CHARS,
     eventOf, eventsOf, phasesOf, sinceRun, enabledFromPhases, autonomousOf, indexAt, poseTrack, lastValid, runInfoRows, loggerRows, formatValue,

@@ -5,6 +5,8 @@
 //   synthetic-helios.wpilog  + the robot.* run information (Helios outline) and the raw Pinpoint channels
 //   synthetic-local.wpilog   the same drive with no field pose (all NaN), like a TeleOp started without one:
 //                            only /Pinpoint/Raw* shows where it went (the replay's local path view)
+//   synthetic-path.wpilog    the Helios log plus /Auto/Path (struct:Pose2d[]): the planned path, logged at
+//                            START and again (the rest of the route) when the Auto re-plans at 16 s
 //
 //   node test/support/synthetic-auto.js test/data
 const {WpiLogWriter} = require('./wpilog-writer');
@@ -24,7 +26,9 @@ const VARIANTS = {
   'synthetic-auto.wpilog': {},
   'synthetic-helios.wpilog': {robot: true, raw: true},
   'synthetic-local.wpilog': {robot: true, raw: true, fieldPose: false},
+  'synthetic-path.wpilog': {robot: true, raw: true, path: true},
 };
+const REPLAN_AT = 16;
 
 function poseAt(t) {
   if (t <= ROUTE[0][0]) return ROUTE[0].slice(1);
@@ -51,7 +55,7 @@ function rawAt(t) {
   return [Math.cos(a) * dx + Math.sin(a) * dy, -Math.sin(a) * dx + Math.cos(a) * dy, heading];
 }
 
-function build({robot: withRobot = false, raw: withRaw = false, fieldPose = true} = {}) {
+function build({robot: withRobot = false, raw: withRaw = false, fieldPose = true, path: withPath = false} = {}) {
   const info = {diaglib: '1.0.0-test', opMode: fieldPose ? 'Synthetic Auto' : 'Synthetic TeleOp', started: '2026-12-20T18:00:00.000+0000',
     alliance: 'RED', build: 'synthetic', git: '0000000', tree: 'clean', program: 'EclipseDashboard test',
     ...(withRobot ? HELIOS_INFO : {})};
@@ -74,6 +78,8 @@ function build({robot: withRobot = false, raw: withRaw = false, fieldPose = true
   const rpmActual = w.start('/Shot/RpmActual', 'double', meta('rpm', 'every loop'), 0);
   const purple = w.start('/Shot/Purple', 'boolean', meta('', 'on change'), 0);
   const feed = w.start('/Shot/FeedPhase', 'string', meta('', 'on change'), 0);
+  const path = withPath ? w.start('/Auto/Path', 'struct:Pose2d[]', meta('m', 'on change'), 0) : null;
+  const poses = route => route.flatMap(([, x, y, h]) => [x * M, y * M, h * Math.PI / 180]);
 
   w.string(phase, 'INIT', 0);
   w.string(events, 'PinpointInit: status=READY', us(0.1));
@@ -85,6 +91,8 @@ function build({robot: withRobot = false, raw: withRaw = false, fieldPose = true
     t = Math.round(t * 1000) / 1000;
     const time = us(t);
     if (Math.abs(t - RUN_AT) < 1e-9) { w.string(phase, 'RUN', time); w.string(events, 'START', time); }
+    if (path && Math.abs(t - RUN_AT) < 1e-9) w.doubles(path, poses(ROUTE), time);
+    if (path && Math.abs(t - REPLAN_AT) < 1e-9) w.doubles(path, poses(ROUTE.filter(([tw]) => tw >= REPLAN_AT)), time);
     w.double(loop, 18 + 6 * noise(), time);
     const rejected = t >= NAN_FROM && t < NAN_TO;
     const [x, y, h] = poseAt(t);
@@ -130,7 +138,7 @@ function build({robot: withRobot = false, raw: withRaw = false, fieldPose = true
   return w.bytes();
 }
 
-module.exports = {build, poseAt, rawAt, ROUTE, RUN_AT, STOP_AT, NAN_FROM, NAN_TO, DT, HELIOS_INFO, VARIANTS};
+module.exports = {build, poseAt, rawAt, ROUTE, RUN_AT, STOP_AT, NAN_FROM, NAN_TO, DT, HELIOS_INFO, VARIANTS, REPLAN_AT};
 
 if (require.main === module) {
   const dir = process.argv[2];

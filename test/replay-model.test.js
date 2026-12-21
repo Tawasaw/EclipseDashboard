@@ -108,8 +108,9 @@ test('a broken saved layout falls back to the default', () => {
   for (const bad of [null, 'x', {charts: []}, {format: RM.LAYOUT_FORMAT, charts: [{title: 3, channels: []}]},
     {format: RM.LAYOUT_FORMAT, charts: [{title: 'a', channels: [1]}]}])
     assert.deepEqual(RM.mergeLayout(bad, names), RM.defaultLayout(names));
-  assert.equal(RM.layoutKey({opMode: 'Red Alliance'}), 'eclipse.layout.v1:Red Alliance');
-  assert.equal(RM.layoutKey(null), 'eclipse.layout.v1:default');
+  assert.equal(RM.layoutKey({opMode: 'Red Alliance'}), 'eclipse.layout.v2:Red Alliance');
+  assert.equal(RM.layoutKey(null), 'eclipse.layout.v2:default');
+  assert.equal(RM.oldLayoutKey({opMode: 'Red Alliance'}), 'eclipse.layout.v1:Red Alliance');
 });
 
 test('events and phases', () => {

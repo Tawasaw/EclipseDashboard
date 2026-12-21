@@ -206,7 +206,8 @@ function refreshView(v) {
   v.t0 = Number.isFinite(run.start) ? run.start : 0;
   v.phases = run.phases();
   v.enabled = run.enabled();
-  v.pose = trackOf(v, 'pose', run.channel('/Odometry/Robot'));
+  const src = window.fieldSourcesOf(v);
+  v.pose = src.pose ? trackOf(v, 'pose:' + src.pose, run.channel(src.pose)) : null;
   v.target = trackOf(v, 'target', run.channel('/Auto/Target'));
   v.raw = RM.rawTrack(run);
   if (!v.viewChosen) v.view = RM.defaultFieldView(v.pose, v.raw);

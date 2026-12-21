@@ -7,6 +7,7 @@
 //   poll()                    {status, ended, lines: [[hostMs, line], ...], csv, recording}
 //   disconnect()
 //   record(enabled, port), openRuns(), openLimelight()
+//   saveLayout(name, text) → the path written (Documents/EclipseDashboard/Layouts)
 window.Backend = (() => {
   if (window.FakeBackend) return window.FakeBackend;
   const tauri = window.__TAURI__?.core;
@@ -21,5 +22,6 @@ window.Backend = (() => {
     record: (enabled, port) => invoke('record', {enabled, port: port ?? 0}),
     openRuns: () => invoke('open_runs'),
     openLimelight: () => invoke('open_limelight_web_ui'),
+    saveLayout: (name, text) => invoke('save_layout', {name, text}),
   };
 })();

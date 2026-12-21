@@ -195,6 +195,9 @@ function showRunInfo(run) {
   $('loggerInfo').hidden = !logger.length;
   $('loggerList').replaceChildren(...logger.flatMap(([k, v]) => [element('dt', k), element('dd', v)]));
   const warnings = [];
+  // A copy downloaded from the logs panel while the robot was still recording (logs-model.js partialName).
+  if (/\.partial\.wpilog$/.test(run.name))
+    warnings.push('Partial copy: the robot was still recording when this was downloaded, so the log ends where the download did.');
   if (log.truncated)
     warnings.push('This log was cut off (power cut or crash): it shows everything up to ' + log.end.toFixed(2) +
       ' s, the last whole record (' + log.bytesRead.toLocaleString() + ' of ' + log.bytes.toLocaleString() + ' bytes).');

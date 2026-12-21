@@ -56,17 +56,18 @@
     async listLogs(folder) {
       const reply = await ask('LOGS');
       if (!reply.startsWith('LOGLIST ')) throw Error(LogsModel.errorText(reply, 'logs'));
-      return JSON.parse(reply.slice(8)).map(e => ({...e, local: files.has(join(folder, e.name)) ? files.get(join(folder, e.name)).length : null}));
+      const size = file => files.has(join(folder, file)) ? files.get(join(folder, file)).length : null;
+      return JSON.parse(reply.slice(8)).map(e => ({...e, local: size(e.name), partial: size(LogsModel.partialName(e.name))}));
     },
-    async downloadLog(name, folder) {
+    async downloadLog(name, folder, partial = false) {
       const d = new LogsModel.LogDownload(name);
       const encoder = new TextEncoder();
-      progress = {name, received: 0, size: 0, state: 'running', error: '', path: ''};
+      progress = {name, received: 0, size: 0, state: 'running', error: '', path: '', partial};
       const s = robot.connect({send: line => d.feed(encoder.encode(line + '\n')), sendBytes: bytes => d.feed(bytes), close: () => {}});
       s.receive('GETLOG ' + name);
       s.close();
       d.end();
-      const path = join(folder, name);
+      const path = join(folder, partial ? LogsModel.partialName(name) : name);
       // Arrives over a few polls, so the progress bar can be seen.
       let shown = 0;
       const step = () => {

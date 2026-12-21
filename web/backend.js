@@ -9,7 +9,8 @@
 //   record(enabled, port), openRuns(), openLimelight()
 //   saveLayout(name, text) → the path written (Documents/EclipseDashboard/Layouts)
 //   listLogs(folder) → LOGLIST entries + local (size of the copy in folder, or null)
-//   downloadLog(name, folder), downloadProgress() → {name, received, size, state, error, path}, cancelDownload()
+//   downloadLog(name, folder, partial) (partial: still recording, saved as <stem>.partial.wpilog),
+//   downloadProgress() → {name, received, size, state, error, path, partial}, cancelDownload()
 //   deleteLog(name), readLog(path) → ArrayBuffer, defaultLogFolder(), pickFolder() → path or null, openFolder(path)
 window.Backend = (() => {
   if (window.FakeBackend) return window.FakeBackend;
@@ -27,7 +28,7 @@ window.Backend = (() => {
     openLimelight: () => invoke('open_limelight_web_ui'),
     saveLayout: (name, text) => invoke('save_layout', {name, text}),
     listLogs: folder => invoke('list_logs', {folder}),
-    downloadLog: (name, folder) => invoke('download_log', {name, folder}),
+    downloadLog: (name, folder, partial = false) => invoke('download_log', {name, folder, partial}),
     downloadProgress: () => invoke('download_progress'),
     cancelDownload: () => invoke('cancel_download'),
     deleteLog: name => invoke('delete_log', {name}),

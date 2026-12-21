@@ -124,6 +124,10 @@ test('log names and list entries', () => {
   assert.deepEqual(LG.parseLogList('[{"name":"../x.wpilog"},{"name":"a.wpilog","size":"12","recording":1}]'),
     [{name: 'a.wpilog', size: 12, opMode: '', started: '', recording: false}]);
   assert.throws(() => LG.parseLogList('{'), /does not read/);
+  // A copy of a log still recording gets its own name, which the replay recognises.
+  assert.equal(LG.partialName('2026_12_20__14_03_11__Qual2_TeleOp.wpilog'), '2026_12_20__14_03_11__Qual2_TeleOp.partial.wpilog');
+  assert.ok(LG.isPartialName(LG.partialName('a.wpilog')) && !LG.isPartialName('a.wpilog'));
+  assert.ok(LG.validName(LG.partialName('a.wpilog')));
   const d = new LG.LogDownload('a.wpilog');
   d.feed(new TextEncoder().encode('LOGDATA a.wpilog 4\r\nab'));
   assert.equal(d.state, 'body');

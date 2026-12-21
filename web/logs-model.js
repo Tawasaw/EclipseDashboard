@@ -11,6 +11,17 @@
       !name.startsWith('.') && !/[\/\\:\u0000-\u001f\u007f]/.test(name);
   }
 
+  /**
+   * Where a copy of a log still recording is saved: "<stem>.partial.wpilog", so it is never taken for the
+   * whole log; the replay recognises the name (isPartialName) and says the copy is partial.
+   */
+  function partialName(name) {
+    return name.replace(/\.wpilog$/, '') + '.partial.wpilog';
+  }
+  function isPartialName(name) {
+    return /\.partial\.wpilog$/.test(String(name));
+  }
+
   /** LOGLIST's JSON as [{name, size, opMode, started, recording}], newest first; entries with bad names left out. */
   function parseLogList(json) {
     let list;
@@ -114,7 +125,7 @@
     }
   }
 
-  const api = {validName, parseLogList, sizeText, startedText, errorText, LogDownload};
+  const api = {validName, partialName, isPartialName, parseLogList, sizeText, startedText, errorText, LogDownload};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.LogsModel = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -26,8 +26,9 @@ async function refreshRobotLogs() {
   $('logsRefresh').disabled = true;
   try {
     const list = await Backend.listLogs(folder || null);
-    const local = new Map(list.map(e => [e.name, e.local]));
-    robotLogs.entries = LG.parseLogList(list).map(e => ({...e, local: local.get(e.name) ?? null}));
+    const local = new Map(list.map(e => [e.name, e]));
+    robotLogs.entries = LG.parseLogList(list).map(e => ({...e, local: local.get(e.name)?.local ?? null,
+      partial: local.get(e.name)?.partial ?? null}));
     robotLogs.loaded = true;
     if (!robotLogs.downloading && !robotLogs.kind) logsMessage(robotLogs.entries.length ? '' : 'No logs on the robot yet.');
   } catch (e) {
@@ -74,9 +75,13 @@ function showRobotLogs() {
       ask.className = 'confirm';
       actions.append(ask, button('Delete', () => deleteRobotLog(e.name)), button('Keep', () => { robotLogs.confirm = null; showRobotLogs(); }));
     } else {
-      actions.append(button(have ? 'Download again' : 'Download', () => downloadRobotLog(e.name), e.recording
-        ? 'Still recording: saves what the robot has written so far (its last record may be cut short)' : 'Save to the folder above'));
+      if (e.recording)
+        actions.append(button('Download partial', () => downloadRobotLog(e.name, true), 'Still recording: saves what the robot has ' +
+          'written so far (its last record may be cut short), as ' + LG.partialName(e.name)));
+      else actions.append(button(have ? 'Download again' : 'Download', () => downloadRobotLog(e.name, false), 'Save to the folder above'));
       if (e.local !== null) actions.append(button('Open', () => openRobotLog(e.name), 'Open the downloaded copy in the replay'));
+      if (e.partial !== null) actions.append(button('Open partial', () => openRobotLog(LG.partialName(e.name)),
+        'Open the partial copy (downloaded while the robot was still recording) in the replay'));
       const del = button('Delete…', () => { robotLogs.confirm = e.name; showRobotLogs(); },
         e.recording ? 'Still recording: the robot refuses to delete it until the OpMode stops' : 'Delete it on the robot');
       del.disabled = e.recording || !!robotLogs.downloading;
@@ -84,6 +89,12 @@ function showRobotLogs() {
     }
     const size = element('td', LG.sizeText(e.size) + (have ? ' ✓' : ''));
     if (have) size.title = 'Downloaded to the folder above';
+    if (e.partial !== null) {
+      const badge = element('span', 'partial copy');
+      badge.className = 'partial-badge';
+      badge.title = LG.partialName(e.name) + ' (' + LG.sizeText(e.partial) + '), downloaded while the robot was still recording';
+      size.append(' ', badge);
+    }
     tr.append(name, size, element('td', e.opMode), started, actions);
     return tr;
   });
@@ -91,17 +102,17 @@ function showRobotLogs() {
   $('logsTable').hidden = !rows.length;
 }
 
-async function downloadRobotLog(name) {
+async function downloadRobotLog(name, partial) {
   const folder = (await logFolder()).trim();
   if (!folder) return logsMessage('Choose a folder for the logs first.', 'bad');
   robotLogs.confirm = null;
   try {
-    await Backend.downloadLog(name, folder);
+    await Backend.downloadLog(name, folder, partial);
   } catch (e) {
     return logsMessage(String(e?.message ?? e), 'bad');
   }
   robotLogs.downloading = {name, received: 0, size: 0};
-  logsMessage('Downloading ' + name + '…');
+  logsMessage('Downloading ' + name + (partial ? ' (partial: still recording)' : '') + '…');
   showRobotLogs();
   for (;;) {
     await new Promise(resolve => setTimeout(resolve, 150));
@@ -110,7 +121,9 @@ async function downloadRobotLog(name) {
     robotLogs.downloading = p;
     if (p.state === 'running') { showRobotLogs(); continue; }
     robotLogs.downloading = null;
-    if (p.state === 'done') logsMessage('Saved ' + p.path + ' (' + LG.sizeText(p.size) + ', every byte).', 'ok');
+    if (p.state === 'done' && p.partial)
+      logsMessage('Saved ' + p.path + ': partial (still recording), the ' + LG.sizeText(p.size) + ' written so far.', 'ok');
+    else if (p.state === 'done') logsMessage('Saved ' + p.path + ' (' + LG.sizeText(p.size) + ', every byte).', 'ok');
     else logsMessage(name + ': ' + p.error, 'bad');
     robotLogs.kind = 'kept';
     await refreshRobotLogs();

@@ -570,6 +570,12 @@ fn valid_log_name(name: &str) -> bool {
             .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
 }
 
+/// Where a copy of a log still recording is saved: "<stem>.partial.wpilog", so it is never taken for the
+/// whole log (the replay says it is partial).
+fn partial_name(name: &str) -> String {
+    format!("{}.partial.wpilog", name.strip_suffix(".wpilog").unwrap_or(name))
+}
+
 /// An ERR reply as a sentence (the same words as web/logs-model.js).
 fn err_text(line: &str, op: &str) -> String {
     let rest = line.strip_prefix("ERR ").unwrap_or(line);
@@ -650,20 +656,21 @@ fn receive_log(
     Ok(size)
 }
 
-/// Downloads into `folder/name` through `name.part`: the file appears only when every byte has arrived
-/// (a partial download is deleted, never saved).
+/// Downloads log `name` into `folder/file` (the name, or partial_name for a log still recording) through
+/// `file.part`: the file appears only when every byte has arrived (a cut download is deleted, never saved).
 fn save_log(
     reader: &mut impl BufRead,
     name: &str,
     folder: &Path,
+    file: &str,
     progress: impl FnMut(u64, u64) -> bool,
 ) -> Result<PathBuf> {
-    if !valid_log_name(name) {
+    if !valid_log_name(name) || !valid_log_name(file) {
         return Err("Not a log file name".into());
     }
     fs::create_dir_all(folder).map_err(|e| format!("Could not use the folder {}: {e}", folder.display()))?;
-    let part = folder.join(format!("{name}.part"));
-    let target = folder.join(name);
+    let part = folder.join(format!("{file}.part"));
+    let target = folder.join(file);
     let result = (|| {
         let mut file = BufWriter::new(File::create(&part).map_err(ioerr)?);
         receive_log(reader, name, &mut file, progress)?;
@@ -695,7 +702,8 @@ fn live_address(state: &Shared) -> Result<SocketAddr> {
         .ok_or_else(|| "Connect to the robot first".to_string())
 }
 
-/// LOGLIST's entries, each with `local`: the size of the copy in `folder` (null when there is none).
+/// LOGLIST's entries, each with `local`: the size of the copy in `folder` (null when there is none), and
+/// `partial`: the size of a partial copy (downloaded while it was recording), or null.
 fn with_local_sizes(list: &str, folder: Option<&Path>) -> Result<serde_json::Value> {
     let mut v: serde_json::Value =
         serde_json::from_str(list).map_err(|_| "The robot sent a log list that does not read".to_string())?;
@@ -703,13 +711,18 @@ fn with_local_sizes(list: &str, folder: Option<&Path>) -> Result<serde_json::Val
         .as_array_mut()
         .ok_or("The robot sent a log list that does not read")?;
     for e in entries.iter_mut() {
-        let local = e["name"]
-            .as_str()
-            .filter(|n| valid_log_name(n))
-            .and_then(|n| folder.map(|f| f.join(n)))
-            .and_then(|p| p.metadata().ok())
-            .map(|m| m.len());
+        let size_of = |file: &dyn Fn(&str) -> String| {
+            e["name"]
+                .as_str()
+                .filter(|n| valid_log_name(n))
+                .and_then(|n| folder.map(|f| f.join(file(n))))
+                .and_then(|p| p.metadata().ok())
+                .map(|m| m.len())
+        };
+        let local = size_of(&|n| n.to_string());
+        let partial = size_of(&|n| partial_name(n));
         e["local"] = local.into();
+        e["partial"] = partial.into();
     }
     Ok(v)
 }
@@ -739,12 +752,14 @@ struct Download {
     state: String,
     error: String,
     path: String,
+    /// Downloaded while the robot was still recording it (saved as <stem>.partial.wpilog).
+    partial: bool,
     #[serde(skip)]
     cancel: bool,
 }
 
 #[tauri::command]
-fn download_log(name: String, folder: String, state: State<Shared>) -> Result<()> {
+fn download_log(name: String, folder: String, partial: bool, state: State<Shared>) -> Result<()> {
     if !valid_log_name(&name) {
         return Err("Not a log file name".into());
     }
@@ -758,13 +773,15 @@ fn download_log(name: String, folder: String, state: State<Shared>) -> Result<()
         s.download = Some(Download {
             name: name.clone(),
             state: "running".into(),
+            partial,
             ..Download::default()
         });
     }
     thread::spawn(move || {
         let result = logs_socket(addr).and_then(|(mut sock, mut reader)| {
             writeln!(sock, "GETLOG {name}").map_err(ioerr)?;
-            save_log(&mut reader, &name, Path::new(&folder), |received, size| {
+            let file = if partial { partial_name(&name) } else { name.clone() };
+            save_log(&mut reader, &name, Path::new(&folder), &file, |received, size| {
                 let mut s = shared.lock().unwrap();
                 match s.download.as_mut() {
                     Some(d) if d.name == name && !d.cancel => {
@@ -1026,7 +1043,12 @@ mod tests {
             "\"host_ts_ms\",\"robot_t_us\",\"/A\",\"/B\"\n\"100\",\"2410000\",\"1.5\",\"x\"\"y\"\n\"140\",\"2450000\",\"2.5\",\"z\"\n"
         );
         assert!(fs::read_to_string(&second).unwrap().ends_with("\"160\",\"2470000\",\"1\",\"2\",\"3\"\n"));
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        // A log still recording: saved under its partial name.
+        let rec = "2026_12_20__16_00_00__Qual2_TeleOp.wpilog";
+        let path = save_log(&mut getlog(rec, b"WPILOG", 6), rec, &dir, &partial_name(rec), |_, _| true).unwrap();
+        assert_eq!(path.file_name().unwrap(), "2026_12_20__16_00_00__Qual2_TeleOp.partial.wpilog");
+        assert!(!dir.join(rec).exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1076,29 +1098,34 @@ mod tests {
         let mut wire = getlog(name, &body, body.len());
         wire.get_mut().extend_from_slice(b"OK\n");
         let mut seen = vec![];
-        let path = save_log(&mut wire, name, &dir, |r, s| { seen.push((r, s)); true }).unwrap();
+        let path = save_log(&mut wire, name, &dir, name, |r, s| { seen.push((r, s)); true }).unwrap();
         assert_eq!(fs::read(&path).unwrap(), body);
         assert_eq!(seen.first(), Some(&(0, 200_000)));
         assert_eq!(seen.last(), Some(&(200_000, 200_000)));
         assert_eq!(read_line(&mut wire, 100).unwrap().as_deref(), Some("OK"));
         // Cut short: an error, and neither the file nor the .part is left.
         let other = "2026_12_20__15_00_00__Qual2_Auto.wpilog";
-        let err = save_log(&mut getlog(other, &body[..1000], body.len()), other, &dir, |_, _| true).unwrap_err();
+        let err = save_log(&mut getlog(other, &body[..1000], body.len()), other, &dir, other, |_, _| true).unwrap_err();
         assert_eq!(err, "Only 1000 of 200000 bytes arrived: not saved");
         assert!(!dir.join(other).exists() && !dir.join(format!("{other}.part")).exists());
         // A cancel is the same.
-        let err = save_log(&mut getlog(other, &body, body.len()), other, &dir, |r, _| r < 65_536).unwrap_err();
+        let err = save_log(&mut getlog(other, &body, body.len()), other, &dir, other, |r, _| r < 65_536).unwrap_err();
         assert_eq!(err, "Cancelled");
         assert!(!dir.join(other).exists());
         // An empty log is a whole file.
         let empty = "empty.wpilog";
-        assert_eq!(fs::read(save_log(&mut getlog(empty, b"", 0), empty, &dir, |_, _| true).unwrap()).unwrap(), b"");
+        assert_eq!(fs::read(save_log(&mut getlog(empty, b"", 0), empty, &dir, empty, |_, _| true).unwrap()).unwrap(), b"");
         // ERR replies, another name, bad names.
         let mut refused = Cursor::new(b"ERR unknown no such log: x.wpilog\n".to_vec());
-        assert_eq!(save_log(&mut refused, "x.wpilog", &dir, |_, _| true).unwrap_err(), "The robot has no log of that name (deleted?)");
-        assert!(save_log(&mut getlog("y.wpilog", b"ab", 2), "x.wpilog", &dir, |_, _| true).unwrap_err().contains("another log"));
-        assert!(save_log(&mut getlog("a", b"", 0), "../x.wpilog", &dir, |_, _| true).is_err());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(save_log(&mut refused, "x.wpilog", &dir, "x.wpilog", |_, _| true).unwrap_err(), "The robot has no log of that name (deleted?)");
+        assert!(save_log(&mut getlog("y.wpilog", b"ab", 2), "x.wpilog", &dir, "x.wpilog", |_, _| true).unwrap_err().contains("another log"));
+        assert!(save_log(&mut getlog("a", b"", 0), "../x.wpilog", &dir, "../x.wpilog", |_, _| true).is_err());
+        // A log still recording: saved under its partial name.
+        let rec = "2026_12_20__16_00_00__Qual2_TeleOp.wpilog";
+        let path = save_log(&mut getlog(rec, b"WPILOG", 6), rec, &dir, &partial_name(rec), |_, _| true).unwrap();
+        assert_eq!(path.file_name().unwrap(), "2026_12_20__16_00_00__Qual2_TeleOp.partial.wpilog");
+        assert!(!dir.join(rec).exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1115,9 +1142,12 @@ mod tests {
         assert_eq!(err_text("ERR weird thing", "dellog"), "The robot refused: thing");
         let dir = temp_dir("local");
         fs::write(dir.join("a.wpilog"), b"abc").unwrap();
+        fs::write(dir.join("b.partial.wpilog"), b"x").unwrap();
         let v = with_local_sizes(r#"[{"name":"a.wpilog","size":5},{"name":"b.wpilog","size":1},{"name":"../c.wpilog"}]"#, Some(&dir)).unwrap();
         assert_eq!(v[0]["local"], 3);
+        assert!(v[0]["partial"].is_null());
         assert!(v[1]["local"].is_null() && v[2]["local"].is_null());
+        assert_eq!(v[1]["partial"], 1);
         assert!(with_local_sizes("nope", None).is_err());
         let mut r = Cursor::new(b"DROPPED 2\nLOGLIST []\n".to_vec());
         assert_eq!(reply_line(&mut r).unwrap(), "LOGLIST []");

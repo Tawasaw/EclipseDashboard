@@ -11,7 +11,7 @@
 .session-panels h2,.toolbar h2{margin:0}
 .preview{min-height:110px;margin:8px 0;padding:8px}
 .preview img,.preview canvas{max-width:100%;max-height:230px}
-#camera.unavailable #retry,#camera.unavailable #record{display:none}
+#camera.unavailable #retry,#camera.unavailable #record,#camera.unavailable #openVideos{display:none}
 #camera.unavailable::after{content:"No camera tunnel on the robot";color:#4b6465;font-size:14px}
 .toolbar{align-items:center;margin-bottom:8px}
 .chart{margin:0;padding:12px;min-width:0}
@@ -137,7 +137,6 @@ main:has(#replay:not([hidden])){max-width:none;padding:0 22px 20px}
 .setting.readonly{opacity:.6}
 .setting.readonly input,.setting.readonly button{cursor:not-allowed;background:#eef2ef}
 #commandsBox{margin-top:10px;font-size:14px}#commandsBox summary{cursor:pointer;font-weight:600}#commandsBox summary small{font-weight:400;color:#4b6465}
-footer{margin-top:22px;border-top:1px solid #cbd7d0;padding-top:14px;font-size:14px;display:flex;justify-content:space-between;align-items:center}
 #fieldSources{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin:6px 0;font-size:13px}
 #fieldSources label{display:flex;align-items:center;gap:5px;font-weight:500;font-size:13px}
 #fieldSources select{font-size:13px;padding:4px 7px;max-width:24ch}

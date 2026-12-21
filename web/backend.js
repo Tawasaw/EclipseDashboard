@@ -4,9 +4,9 @@
 //
 //   connect(host, port)       opens the live connection (TCP); lines then come from poll()
 //   send(line)                writes one line to the robot, in order
-//   poll()                    {status, ended, lines: [[hostMs, line], ...], csv, recording}
+//   poll()                    {ended, lines: [[hostMs, line], ...], host_dropped, recording}
 //   disconnect()
-//   record(enabled, port), openRuns(), openLimelight()
+//   record(enabled, port, name) (Limelight raw video into Documents/EclipseDashboard/Videos), openVideos(), openLimelight()
 //   saveLayout(name, text) → the path written (Documents/EclipseDashboard/Layouts)
 //   listLogs(folder) → LOGLIST entries + local (size of the copy in folder, or null)
 //   downloadLog(name, folder, partial) (partial: still recording, saved as <stem>.partial.wpilog),
@@ -23,8 +23,8 @@ window.Backend = (() => {
     send: line => invoke('send_line', {line}),
     poll: () => invoke('poll'),
     disconnect: () => invoke('disconnect'),
-    record: (enabled, port) => invoke('record', {enabled, port: port ?? 0}),
-    openRuns: () => invoke('open_runs'),
+    record: (enabled, port, name) => invoke('record', {enabled, port: port ?? 0, name: name ?? ''}),
+    openVideos: () => invoke('open_videos'),
     openLimelight: () => invoke('open_limelight_web_ui'),
     saveLayout: (name, text) => invoke('save_layout', {name, text}),
     listLogs: folder => invoke('list_logs', {folder}),

@@ -7,7 +7,7 @@ EclipseDashboard is a lightweight desktop diagnostics app built by FTC Team 3061
 - Live tuning of the OpMode's tunables, kept in step with the robot
 - A status bar: battery, loop time, link round trip, OpMode and phase, dropped lines, SDK warnings and errors
 - The live field view: the robot's pose and path, the same drawing as the replay
-- Logging and data storage for offline data analysis
+- The robot's own match logs, downloaded over Wi-Fi from the Robot logs panel, for offline analysis here or in AdvantageScope
 - Replay of the robot’s match logs (`.wpilog`): the pose on the field, an events timeline and graphs
 - Real-time streaming and recording of Limelight camera and metrics
 - Live access to Limelight configuration
@@ -63,15 +63,6 @@ diaglib 1.0 in `TeamCode/build.gradle`, an OpMode that opens a `MatchLog`, and t
 - **Tunables** are the `MatchLog` tunables; their range and read-only state come from the robot.
 - **Protocol:** DiagServer `docs/protocol.md` (version 3). Protocol 2 robots (the YAML `DiagServer`, `SchemaDiagBus`) are not supported any more.
 
-## CSV logs
-
-The live data is also written as CSV, for spreadsheets, from the first sample of each run. Click **Open runs folder** to find it in `Documents/EclipseDashboard/Runs/`. Each row has the laptop arrival time (`host_ts_ms`), the robot’s time (`robot_t_us`, microseconds since the robot’s log opened, the same clock as its `.wpilog`), then every channel. A new robot log (the next OpMode), or a new channel list, starts a new CSV named after the robot’s log file. The robot’s own `.wpilog` is the full record (every value, not samples); the replay opens those. A CSV and a video from the same run share a filename prefix, for example:
-
-```text
-diag_2026_12_20__14_03_11__Qual2_TeleOp_1793259000123_1793258990000.csv
-diag_2026_12_20__14_03_11__Qual2_TeleOp_1793259000123_1793258990000.1793259001456.mkv
-```
-
 ## Match log replay
 
 The robot writes one match log per run with diaglib’s `MatchLog` (diaglib 1.0): a `.wpilog` file, the WPILib format that AdvantageScope also opens, from INIT to STOP. The file is forced to storage every second, so a power cut still leaves a readable log.
@@ -115,8 +106,8 @@ The match CSV replay of earlier versions is gone: open the robot’s `.wpilog` f
 
 1. In the OpMode, start the Limelight tunnels (`LimelightTunnelManager`): the robot then lists the camera in its description, with its preview and recording ports.
 2. The **Limelight preview** panel shows the preview. Click **Open Limelight web UI** to open the tunneled camera interface in your default browser. The app uses the robot IP you connected to, with port `5800` for preview (shared on the robot with AdvantageScope’s live RLOG; the camera’s HTTP requests still reach it), `5801` for the web UI, and `5802` for the raw stream.
-3. To save video, install FFmpeg on the laptop and make sure the desktop app can find `ffmpeg` on its `PATH`. Click **Record raw video**. If telemetry has not arrived yet, the app waits for the first CSV to open.
-4. When the status shows **Recording**, the app is writing the raw video stream to disk. Click **Stop recording**, then **Open runs folder** to find the Matroska (`.mkv`) clip beside its CSV. If the run ID changes while recording, the app starts a new clip.
+3. To save video, install FFmpeg on the laptop and make sure the desktop app can find `ffmpeg` on its `PATH`. Click **Record raw video**.
+4. When the status shows **Recording**, the app is writing the raw video stream to disk. Click **Stop recording**, then **Open video folder** to find the Matroska (`.mkv`) clip in `Documents/EclipseDashboard/Videos/`. Clips are named after the robot’s log of the run (for example `2026_12_20__14_03_11__Qual2_TeleOp_1793259001456.mkv`), so a clip and the downloaded `.wpilog` sort together.
 
 ## Development and packaging
 
@@ -137,7 +128,7 @@ npm run build
 
 `npm test` reads diaglib’s golden file (`test/data/all-types.wpilog`), every cut-off copy of it, a cut-off robot log and synthetic logs made by `node test/support/synthetic-auto.js test/data`: an Auto with a moving pose (`synthetic-auto.wpilog`), the same with the Helios `robot.*` size and the raw Pinpoint channels (`synthetic-helios.wpilog`), and the same drive with no field pose (`synthetic-local.wpilog`, the local path view). Open them in the app to try the field replay. Set `WPILOG_REAL` to a folder with full robot logs to test those too.
 
-The live client is tested end to end against a fake protocol-3 robot (`test/support/fake-robot.js`, written from DiagServer’s `docs/protocol.md`) over TCP on `127.0.0.1`: DESCRIBE and new revisions, DATA, SET with every reply, TUNE, EVENT, RUN, DROPPED, PING, STOP and the next OpMode, reconnects and protocol-2 robots. `test/support/fake-backend.js` puts the same fake robot behind the page, so the live view can be opened in a browser without the desktop app (load `fake-robot.js` and `fake-backend.js` before the page’s scripts, then call `fakeRun(0, 20)` to drive a demo Auto). `test/as-layout.test.js` round-trips QUAL2’s AdvantageScope layout (`test/data/advantagescope-shooter_rpm.json`; the QUAL2 checkout’s copy too when it is there) and checks the format against what AdvantageScope’s `HubState`, `LineGraphController` and `Field2dController` save; `synthetic-path.wpilog` adds a planned path (`/Auto/Path`) to the synthetic Auto. `test/logs.test.js` lists, downloads (a 1.2 MB log compared byte for byte, and a cut connection refused) and deletes logs on the fake robot while a live client keeps receiving DATA. `cargo test` covers the Rust side: line framing, the CSV log, the line queue, the byte-exact log download into a `.part` file (cut short, cancelled, refused), log names and replies, and one socket round trip.
+The live client is tested end to end against a fake protocol-3 robot (`test/support/fake-robot.js`, written from DiagServer’s `docs/protocol.md`) over TCP on `127.0.0.1`: DESCRIBE and new revisions, DATA, SET with every reply, TUNE, EVENT, RUN, DROPPED, PING, STOP and the next OpMode, reconnects and protocol-2 robots. `test/support/fake-backend.js` puts the same fake robot behind the page, so the live view can be opened in a browser without the desktop app (load `fake-robot.js` and `fake-backend.js` before the page’s scripts, then call `fakeRun(0, 20)` to drive a demo Auto). `test/as-layout.test.js` round-trips QUAL2’s AdvantageScope layout (`test/data/advantagescope-shooter_rpm.json`; the QUAL2 checkout’s copy too when it is there) and checks the format against what AdvantageScope’s `HubState`, `LineGraphController` and `Field2dController` save; `synthetic-path.wpilog` adds a planned path (`/Auto/Path`) to the synthetic Auto. `test/logs.test.js` lists, downloads (a 1.2 MB log compared byte for byte, and a cut connection refused) and deletes logs on the fake robot while a live client keeps receiving DATA. `cargo test` covers the Rust side: line framing, the line queue, the byte-exact log download into a `.part` file (cut short, cancelled, refused), log names and replies, and one socket round trip.
 
 Local bundles appear under `src-tauri/target/release/bundle/`. GitHub Actions runs the tests and builds installers on all three platforms for pushes to main, pull requests, and manual runs. [CI workflow](.github/workflows/build.yml)
 
@@ -154,7 +145,7 @@ web/replay-model.js         Layout, events, phases, poses and number formatting
 web/as-layout.js            Layouts as AdvantageScope layout files (import and export)
 web/replay.js               The viewer for recordings and live data
 test/                       Live, reader and replay tests, test data, a test-only WPILOG writer, a fake robot
-src-tauri/src/main.rs       Robot connection (lines both ways), CSV logging, video recording, log downloads
+src-tauri/src/main.rs       Robot connection (lines both ways), log downloads, video recording
 src-tauri/icons/            App icon source and platform icons
 docs/                       Connection screenshot and demo recording
 .github/workflows/build.yml Platform tests, builds, and downloadable installers

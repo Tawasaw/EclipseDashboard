@@ -11,7 +11,7 @@ const live = {
   views: new Map(),          // LiveRun → the viewer's run object
   shown: null,               // the LiveRun on screen
   frozen: false,             // stopped at STOP: the shown run stays until the next OpMode's log attaches (INIT)
-  lastPing: 0, csv: '', recording: '', recordOn: false,
+  lastPing: 0, recording: '', recordOn: false,
   tuneKey: '', rows: new Map(), cameraPort: 0, recordPort: 0, everLive: false,
 };
 
@@ -154,7 +154,6 @@ async function pollLoop(id, client) {
     if (id !== live.generation) return;
     for (const [at, line] of f.lines ?? []) client.receive(line, at);
     if (id !== live.generation) return;          // the lines ended the session (an old robot)
-    live.csv = f.csv ?? '';
     live.recording = f.recording ?? '';
     if (f.ended) return connectionEnded(f.ended);
     const now = Date.now();
@@ -243,7 +242,6 @@ function update(fresh = false) {
     $('replayStatus').textContent = 'Waiting for an OpMode: select one on the Driver Station and press INIT';
   }
   window.showLiveState();
-  $('csv').textContent = live.csv ? live.csv.split(/[\\/]/).pop() : 'Waiting for a run';
   $('recording').textContent = live.recording;
   if (live.recording.includes('ended')) live.recordOn = false;
   $('record').textContent = live.recordOn ? 'Stop recording' : 'Record raw video';
@@ -465,11 +463,13 @@ $('openLimelight').onclick = () => Backend.openLimelight().then(() => notify('')
 $('record').onclick = async () => {
   const id = live.generation, enabled = !live.recordOn;
   try {
-    await Backend.record(enabled, live.recordPort);
+    // Named after the robot's log, so a clip and the downloaded .wpilog sort together.
+    const name = (live.client?.run?.file || '').replace(/\.wpilog$/, '');
+    await Backend.record(enabled, live.recordPort, name);
     if (id === live.generation) { live.recordOn = enabled; notify(''); update(); }
   } catch (e) {
     if (id === live.generation) notify(e);
   }
 };
-$('logs').onclick = () => Backend.openRuns().catch(notify);
+$('openVideos').onclick = () => Backend.openVideos().catch(notify);
 

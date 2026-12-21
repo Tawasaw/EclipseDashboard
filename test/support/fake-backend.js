@@ -46,11 +46,11 @@
     async poll() {
       const lines = queue;
       queue = [];
-      return {lines, ended, host_dropped: 0, csv: session ? '/Users/me/Documents/EclipseDashboard/Runs/diag_demo.csv' : '', recording: ''};
+      return {lines, ended, host_dropped: 0, recording: ''};
     },
     async disconnect() { session?.close(); session = null; },
     async record() { throw Error('No FFmpeg in the fake backend'); },
-    async openRuns() {},
+    async openVideos() {},
     async openLimelight() {},
     // ---- Robot logs: each command on a session of its own, like the app's separate connection ----
     async listLogs(folder) {

@@ -1,9 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // The desktop side of EclipseDashboard: the TCP connection to the robot's DiagServer (protocol 3, diaglib
-// 1.0; see DiagServer docs/protocol.md), CSV logging of the live data and Limelight video recording.
+// 1.0; see DiagServer docs/protocol.md), the robot's log downloads and Limelight video recording.
 // The protocol itself (HOWDY, DESCRIBE, SUB, SET, EVENT, RUN, TUNE, PING...) is in web/live-model.js: this
-// side carries lines both ways in order, stamps each robot line with its arrival time, and reads DESCRIBE
-// and DATA on the way past to write the CSV.
+// side carries lines both ways in order and stamps each robot line with its arrival time. The robot's own
+// .wpilog is the record of a run (the Robot logs panel downloads it); nothing else is logged here.
 
 use serde::Serialize;
 use std::{
@@ -73,116 +73,6 @@ fn text(mut bytes: Vec<u8>) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-// ---- CSV log of the live data --------------------------------------------------------------------
-
-/// Writes the live data as CSV for spreadsheets: one file per robot log (DESCRIBE's `run.file`) and channel
-/// list, opened at the first DATA. Columns: host_ts_ms (arrival on this laptop), robot_t_us (DATA's time,
-/// the WPILOG clock), then the channels in DESCRIBE order. The robot's own .wpilog stays the full record.
-struct CsvLog {
-    dir: PathBuf,
-    id: u64,
-    run: Option<String>,
-    columns: Vec<String>,
-    file: Option<(PathBuf, BufWriter<File>)>,
-}
-
-impl CsvLog {
-    fn new(dir: PathBuf, id: u64) -> Self {
-        CsvLog {
-            dir,
-            id,
-            run: None,
-            columns: vec![],
-            file: None,
-        }
-    }
-
-    fn path(&self) -> Option<&Path> {
-        self.file.as_ref().map(|(p, _)| p.as_path())
-    }
-
-    /// Reads one robot line. Returns the path of a CSV it has just started.
-    fn line(&mut self, now: u64, line: &str) -> io::Result<Option<PathBuf>> {
-        if let Some(json) = line.strip_prefix("DESCRIBE ") {
-            let Ok(d) = serde_json::from_str::<serde_json::Value>(json) else {
-                return Ok(None);
-            };
-            if d["protocol_version"] != 3 {
-                return Ok(None);
-            }
-            let run = d["run"]["file"].as_str().map(str::to_owned);
-            let columns: Vec<String> = d["channels"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|c| c["name"].as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if run != self.run || columns != self.columns {
-                self.finish()?;
-                self.run = run;
-                self.columns = columns;
-            }
-            return Ok(None);
-        }
-        let Some(data) = line.strip_prefix("DATA ") else {
-            return Ok(None);
-        };
-        let Some(run) = self.run.clone() else {
-            return Ok(None);
-        };
-        let values: Vec<&str> = data.split(',').collect();
-        if values.len() != self.columns.len() + 1 {
-            return Ok(None);
-        }
-        let mut started = None;
-        if self.file.is_none() {
-            let stem = Path::new(&run)
-                .file_stem()
-                .map(|s| safe_name(&s.to_string_lossy()))
-                .unwrap_or_else(|| "run".into());
-            let path = self
-                .dir
-                .join(format!("diag_{stem}_{now}_{id}.csv", id = self.id));
-            let mut f = BufWriter::new(File::create_new(&path)?);
-            csv_row(
-                &mut f,
-                ["host_ts_ms", "robot_t_us"]
-                    .into_iter()
-                    .chain(self.columns.iter().map(String::as_str)),
-            )?;
-            started = Some(path.clone());
-            self.file = Some((path, f));
-        }
-        let (_, f) = self.file.as_mut().unwrap();
-        let now = now.to_string();
-        csv_row(f, std::iter::once(now.as_str()).chain(values))?;
-        Ok(started)
-    }
-
-    fn finish(&mut self) -> io::Result<()> {
-        if let Some((_, mut f)) = self.file.take() {
-            f.flush()?;
-        }
-        Ok(())
-    }
-
-    fn flush(&mut self) {
-        if let Some((_, f)) = self.file.as_mut() {
-            let _ = f.flush();
-        }
-    }
-}
-
-fn csv_row<'a>(out: &mut impl Write, cells: impl IntoIterator<Item = &'a str>) -> io::Result<()> {
-    let row: Vec<String> = cells
-        .into_iter()
-        .map(|s| format!("\"{}\"", s.replace('"', "\"\"")))
-        .collect();
-    writeln!(out, "{}", row.join(","))
-}
-
 /// A file name part without path separators or other characters file systems refuse.
 fn safe_name(s: &str) -> String {
     let cleaned: String = s
@@ -213,7 +103,6 @@ struct Poll {
     lines: Vec<(u64, String)>,
     /// DATA lines this laptop dropped because the page fell behind (since the last poll).
     host_dropped: u64,
-    csv: String,
     recording: String,
 }
 
@@ -249,7 +138,7 @@ struct Session {
     writer: Option<mpsc::Sender<String>>,
     queue: LineQueue,
     ended: String,
-    csv: Option<CsvLog>,
+    video_dir: Option<PathBuf>,
     recorder: Option<(Child, PathBuf)>,
     record_enabled: bool,
     record_port: u16,
@@ -286,24 +175,19 @@ impl Session {
         self.writer = None;
         self.stop_video();
         self.record_enabled = false;
-        if let Some(csv) = self.csv.as_mut() {
-            let _ = csv.finish();
-        }
-        self.csv = None;
         self.address = None;
     }
 
-    fn start_video(&mut self) -> Result<()> {
+    /// Records the camera's raw stream to `<video_dir>/<name>_<ms>.mkv` (name: the robot's log file stem).
+    fn start_video(&mut self, name: &str) -> Result<()> {
         self.stop_video();
         let address = self.address.ok_or("Connect to a robot first")?;
         if self.record_port == 0 {
             return Err("The robot advertises no camera recording port".into());
         }
-        let Some(csv) = self.csv.as_ref().and_then(|c| c.path()) else {
-            self.recording = "Waiting for telemetry".into();
-            return Ok(());
-        };
-        let path = csv.with_extension(format!("{}.mkv", millis()));
+        let dir = self.video_dir.clone().ok_or("Connect to a robot first")?;
+        fs::create_dir_all(&dir).map_err(ioerr)?;
+        let path = dir.join(format!("{}_{}.mkv", safe_name(name), millis()));
         let child = Command::new("ffmpeg")
             .args([
                 "-loglevel",
@@ -330,24 +214,8 @@ impl Session {
         Ok(())
     }
 
-    /// A line from the robot: queued for the page and read for the CSV.
+    /// A line from the robot, queued for the page.
     fn received(&mut self, at: u64, line: String) {
-        if let Some(csv) = self.csv.as_mut() {
-            match csv.line(at, &line) {
-                Ok(Some(_)) if self.record_enabled => {
-                    // A new CSV (a new run): the video starts again beside it.
-                    if let Err(e) = self.start_video() {
-                        self.recording = e;
-                        self.record_enabled = false;
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    self.recording = format!("CSV log stopped: {e}");
-                    self.csv = None;
-                }
-            }
-        }
         self.queue.push(at, line, MAX_QUEUED_LINES);
     }
 }
@@ -369,7 +237,6 @@ fn socket(addr: SocketAddr) -> Result<TcpStream> {
 /// Reads robot lines into the session until the connection ends.
 fn read_robot(shared: &Shared, id: u64, sock: TcpStream) -> Result<()> {
     let mut reader = BufReader::with_capacity(1 << 16, sock);
-    let mut flushed = millis();
     loop {
         let line = match read_line(&mut reader, MAX_LINE_BYTES) {
             Ok(Some(line)) => line,
@@ -382,12 +249,6 @@ fn read_robot(shared: &Shared, id: u64, sock: TcpStream) -> Result<()> {
             return Ok(());
         }
         s.received(now, line);
-        if now - flushed > 1000 {
-            if let Some(csv) = s.csv.as_mut() {
-                csv.flush();
-            }
-            flushed = now;
-        }
     }
 }
 
@@ -412,13 +273,14 @@ fn end(shared: &Shared, id: u64, reason: String) {
     }
 }
 
-fn runs_dir(app: &tauri::AppHandle) -> Result<PathBuf> {
+/// Documents/EclipseDashboard/Videos: the Limelight recordings.
+fn videos_dir(app: &tauri::AppHandle) -> Result<PathBuf> {
     let dir = app
         .path()
         .document_dir()
         .map_err(|e| e.to_string())?
         .join("EclipseDashboard")
-        .join("Runs");
+        .join("Videos");
     fs::create_dir_all(&dir).map_err(ioerr)?;
     Ok(dir)
 }
@@ -442,7 +304,7 @@ async fn connect(
     app: tauri::AppHandle,
 ) -> Result<()> {
     let addr = robot_address(&host, port)?;
-    let dir = runs_dir(&app)?;
+    let dir = videos_dir(&app)?;
     let shared = state.inner().clone();
     let id = {
         let mut s = shared.lock().unwrap();
@@ -464,7 +326,7 @@ async fn connect(
         s.address = Some(addr);
         s.socket = Some(sock.try_clone().map_err(ioerr)?);
         s.writer = Some(tx);
-        s.csv = Some(CsvLog::new(dir, millis()));
+        s.video_dir = Some(dir);
     }
     let reader = sock.try_clone().map_err(ioerr)?;
     let (a, b) = (shared.clone(), shared.clone());
@@ -516,22 +378,16 @@ fn poll(state: State<Shared>) -> Poll {
         ended: s.ended.clone(),
         lines,
         host_dropped,
-        csv: s
-            .csv
-            .as_ref()
-            .and_then(|c| c.path())
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default(),
         recording: s.recording.clone(),
     }
 }
 
 #[tauri::command]
-fn record(enabled: bool, port: u16, state: State<Shared>) -> Result<()> {
+fn record(enabled: bool, port: u16, name: String, state: State<Shared>) -> Result<()> {
     let mut s = state.lock().unwrap();
     s.record_port = port;
     if enabled {
-        s.start_video()?;
+        s.start_video(if name.is_empty() { "limelight" } else { &name })?;
     } else {
         s.stop_video();
     }
@@ -550,8 +406,8 @@ fn open_path(target: &str) -> io::Result<Child> {
 }
 
 #[tauri::command]
-fn open_runs(app: tauri::AppHandle) -> Result<()> {
-    let dir = runs_dir(&app)?;
+fn open_videos(app: tauri::AppHandle) -> Result<()> {
+    let dir = videos_dir(&app)?;
     open_path(&dir.to_string_lossy()).map_err(ioerr)?;
     Ok(())
 }
@@ -961,7 +817,7 @@ fn main() {
             disconnect,
             poll,
             record,
-            open_runs,
+            open_videos,
             save_layout,
             open_limelight_web_ui,
             list_logs,
@@ -1012,44 +868,6 @@ mod tests {
         assert_eq!(read_line(&mut r, 100).unwrap(), None);
         let mut long = Cursor::new(vec![b'x'; 300]);
         assert!(read_line(&mut BufReader::with_capacity(16, &mut long), 100).is_err());
-    }
-
-    #[test]
-    fn csv_per_run_and_channel_list_with_the_robot_time() {
-        let dir = temp_dir("csv");
-        let mut csv = CsvLog::new(dir.clone(), 7);
-        assert_eq!(csv.line(1, "DATA 1,2").unwrap(), None, "no DESCRIBE yet");
-        csv.line(1, &describe(2, Some("2026_12_20__14_03_11__Qual2_TeleOp.wpilog"), &["/A", "/B"]))
-            .unwrap();
-        let first = csv.line(100, "DATA 2410000,1.5,x\"y").unwrap().unwrap();
-        assert_eq!(
-            first.file_name().unwrap(),
-            "diag_2026_12_20__14_03_11__Qual2_TeleOp_100_7.csv"
-        );
-        assert_eq!(csv.line(120, "DATA 2430000,1.0").unwrap(), None, "wrong width: skipped");
-        assert_eq!(csv.line(140, "DATA 2450000,2.5,z").unwrap(), None);
-        // A new revision with another channel: a new file.
-        csv.line(150, &describe(3, Some("2026_12_20__14_03_11__Qual2_TeleOp.wpilog"), &["/A", "/B", "/C"]))
-            .unwrap();
-        let second = csv.line(160, "DATA 2470000,1,2,3").unwrap().unwrap();
-        // Between OpModes (run null): nothing written.
-        csv.line(170, &describe(4, None, &[])).unwrap();
-        assert_eq!(csv.line(180, "DATA 1,2").unwrap(), None);
-        // A protocol-2 DESCRIBE is not read.
-        csv.line(190, "DESCRIBE {\"protocol_version\":2,\"fields\":[]}").unwrap();
-        csv.finish().unwrap();
-        assert_eq!(
-            fs::read_to_string(&first).unwrap(),
-            "\"host_ts_ms\",\"robot_t_us\",\"/A\",\"/B\"\n\"100\",\"2410000\",\"1.5\",\"x\"\"y\"\n\"140\",\"2450000\",\"2.5\",\"z\"\n"
-        );
-        assert!(fs::read_to_string(&second).unwrap().ends_with("\"160\",\"2470000\",\"1\",\"2\",\"3\"\n"));
-        // A log still recording: saved under its partial name.
-        let rec = "2026_12_20__16_00_00__Qual2_TeleOp.wpilog";
-        let path = save_log(&mut getlog(rec, b"WPILOG", 6), rec, &dir, &partial_name(rec), |_, _| true).unwrap();
-        assert_eq!(path.file_name().unwrap(), "2026_12_20__16_00_00__Qual2_TeleOp.partial.wpilog");
-        assert!(!dir.join(rec).exists());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1170,14 +988,9 @@ mod tests {
             assert_eq!(read_line(&mut reader, 1000).unwrap().as_deref(), Some("SUB ALL rate=50"));
             client.write_all(b"OK\r\nDATA 1000,0.25\nDATA 2000,0.75\n").unwrap();
         });
-        let dir = temp_dir("tcp");
         let shared = Shared::default();
         let sock = socket(addr).unwrap();
         let (tx, rx) = mpsc::channel();
-        {
-            let mut s = shared.lock().unwrap();
-            s.csv = Some(CsvLog::new(dir.clone(), 1));
-        }
         let writer = sock.try_clone().unwrap();
         let w = shared.clone();
         thread::spawn(move || write_robot(&w, 0, writer, rx));
@@ -1186,16 +999,9 @@ mod tests {
         let err = read_robot(&shared, 0, sock).unwrap_err();
         assert!(err.contains("closed"), "{err}");
         server.join().unwrap();
-        let mut s = shared.lock().unwrap();
-        let (lines, _) = s.queue.take();
+        let (lines, _) = shared.lock().unwrap().queue.take();
         let lines: Vec<_> = lines.into_iter().map(|(_, l)| l).collect();
         assert!(lines[0].starts_with("DESCRIBE "));
         assert_eq!(&lines[1..], ["OK", "DATA 1000,0.25", "DATA 2000,0.75"]);
-        let csv = s.csv.as_mut().unwrap();
-        csv.finish().unwrap();
-        drop(s);
-        let file = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
-        assert!(fs::read_to_string(file).unwrap().contains("\"2000\",\"0.75\""));
-        fs::remove_dir_all(dir).unwrap();
     }
 }

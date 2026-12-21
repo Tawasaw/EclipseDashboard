@@ -10,7 +10,7 @@ const live = {
   ended: '',                 // why the connection ended ('' while it is up)
   views: new Map(),          // LiveRun → the viewer's run object
   shown: null,               // the LiveRun on screen
-  frozen: false,             // stopped at STOP: the shown run stays until the next RUN
+  frozen: false,             // stopped at STOP: the shown run stays until the next OpMode's log attaches (INIT)
   lastPing: 0, csv: '', recording: '', recordOn: false,
   tuneKey: '', rows: new Map(), cameraPort: 0, recordPort: 0, everLive: false,
 };
@@ -61,7 +61,11 @@ window.connectLive = async (host, port) => {
   client.on('tunables', () => showTunables(true));
   client.on('tune', t => updateTunable(t));
   client.on('notice', message => notifyReplay(message));
-  client.on('describe', ({newRun}) => { if (id === live.generation && newRun) window.refreshRobotLogs?.(); });
+  client.on('describe', ({newRun, run}) => {
+    if (id !== live.generation || !newRun) return;
+    window.refreshRobotLogs?.();
+    if (run && live.frozen) resumeAtInit(run);
+  });
   client.start();
   pollLoop(id, client);
 };
@@ -166,17 +170,20 @@ async function pollLoop(id, client) {
 // ---- What is shown: follow, pause, freeze at STOP --------------------------------------------------
 
 function phaseChanged({phase}) {
-  if (phase === 'STOP') {
-    // Freeze: the run that just stopped stays on screen until the next RUN (or Go live).
-    live.frozen = true;
-    live.shown = live.client.run ?? live.shown;
-    replay.follow = false;
-    if (live.shown) replay.t = live.shown.end;
-  } else if (live.frozen) {
-    live.frozen = false;
-    replay.follow = true;
-    live.shown = live.client.run;
-  }
+  if (phase !== 'STOP') return;
+  // Freeze: the run that just stopped stays on screen until the next OpMode's log attaches (or Go live).
+  live.frozen = true;
+  live.shown = live.client.run ?? live.shown;
+  replay.follow = false;
+  if (live.shown) replay.t = live.shown.end;
+  showTransport();
+}
+
+/** The next OpMode's log attached (INIT): live again, so its INIT checks show as they happen. */
+function resumeAtInit(run) {
+  live.frozen = false;
+  replay.follow = true;
+  live.shown = run;
   showTransport();
 }
 
@@ -248,7 +255,7 @@ window.showLiveState = () => {
   const run = replay.run;
   let text = '', kind = '';
   if (live.ended) { text = 'Disconnected: showing the data received'; kind = 'off'; }
-  else if (live.frozen) { text = 'Frozen at STOP: the next START resumes (or Go live)'; kind = 'frozen'; }
+  else if (live.frozen) { text = 'Frozen at STOP: the next OpMode’s INIT resumes (or Go live)'; kind = 'frozen'; }
   else if (!replay.follow && run) { text = 'Paused, ' + Math.max(0, run.log.end - replay.t).toFixed(1) + ' s behind live'; kind = 'paused'; }
   else if (run) { text = run.log.closed ? 'Run ended' : 'Live'; kind = run.log.closed ? '' : 'live'; }
   state.textContent = text;

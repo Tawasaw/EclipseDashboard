@@ -23,6 +23,8 @@ EclipseDashboard is a lightweight desktop diagnostics app built by FTC Team 3061
    | Debian or Ubuntu x64 | `.deb` package |
 
 2. **Prepare the robot.** The robot needs diaglib 1.0 with its live server on: run the **Enable DiagServer** OpMode once (TeleOp list, group `diaglib`; the choice is saved on the robot; **Disable DiagServer** turns it off for competition). Join the robot’s Wi-Fi on your laptop. You can connect at any time: between OpModes the dashboard waits, and it follows each OpMode from INIT to STOP.
+   ![The connection screen](docs/connect-to-robot.jpg)
+
 3. **Connect.** Open EclipseDashboard, enter the robot IP address, and click **Connect**. The default is `192.168.43.1` on TCP port `5599`. If your team uses `192.168.49.1`, select that address. The app remembers the last successful connection. A robot with an older diaglib (protocol 2, the YAML `DiagServer`) gets a message saying so: update TeamCode to diaglib 1.0.
 
 ## Using the dashboard
@@ -49,11 +51,13 @@ The panel lists the logs when you connect and again whenever an OpMode starts or
 - **Open** opens the downloaded copy in the replay; **Back to live** returns, and the live data kept coming meanwhile.
 - **Delete…** asks first, then deletes the log on the robot. The robot refuses while the log is still recording (the button is greyed).
 
-This recording shows live motor benchmark telemetry, including power, shaft speed, current, and voltage.
+![The Robot logs panel: a downloaded log with ✓, one to download, and a partial copy of the log still recording](docs/robot-logs.jpg)
 
-![Live telemetry plots updating during a motor benchmark](docs/diagnostics-demo.gif)
+![The live view: status bar with battery, loop time, link and an SDK warning; the field with the robot outline, its trail and the planned path; events; the run information; tunables; the robot logs; graphs per channel group tinted for Auto](docs/live-view.jpg)
 
-![EclipseDashboard showing the live Limelight preview and camera telemetry graphs](docs/limelight.jpg)
+At STOP the view freezes on the run that just ended until the next OpMode’s INIT:
+
+![Frozen at STOP: the whole Auto on the field and in the events, with Go live](docs/frozen-at-stop.jpg)
 
 ## What the robot needs
 
@@ -70,6 +74,8 @@ The robot writes one match log per run with diaglib’s `MatchLog` (diaglib 1.0)
 1. **Copy the logs from the robot.** Connected, use the **Robot logs** panel (below). Without the live server, connect the Control Hub by USB (or `adb connect` over Wi-Fi) and run `adb pull /sdcard/FIRST/diaglib/logs`. Files are named `yyyy_MM_dd__HH_mm_ss__<OpMode>.wpilog`.
 2. **Open them.** Choose **Open match logs…** on the connection screen and select one or more files. With several, pick the run from the list in the top bar; **Open more…** adds files.
 3. **Replay.** Press **Play** (Space also works), choose a speed, or drag the slider. Click anywhere on the phase and event strip, on an event, or on a graph to jump to that time.
+
+![Replaying a match log: the field with the trail, the robot outline and the re-planned path, the events and the run information](docs/replay-planned-path.jpg)
 
 | Panel | What it shows |
 | --- | --- |
@@ -95,6 +101,8 @@ The robot writes one match log per run with diaglib’s `MatchLog` (diaglib 1.0)
 | A **2D Field** tab | The field: its first robot source is the **Pose**, its first trajectory source the **Planned path** |
 | Every other tab (3D Field, Video, Mechanism, Table…) and the settings we don’t use (axis ranges, colours, field image) | Kept as imported, so the file exports again unchanged |
 | — | Chart sizes, the legend order, the channels already placed and the robot size go in `"eclipseDashboard"`, a key AdvantageScope ignores |
+
+![QUAL2’s shooter_rpm.json from AdvantageScope imported: its Line Graph as one chart, the loop time hidden as in AdvantageScope](docs/advantagescope-layout.jpg)
 
 An imported AdvantageScope layout stays as it was made: new channels don’t get charts added to it (add them by hand, or **Reset to groups**). A layout exported here and imported again behaves like the one you saved.
 
@@ -147,6 +155,6 @@ web/replay.js               The viewer for recordings and live data
 test/                       Live, reader and replay tests, test data, a test-only WPILOG writer, a fake robot
 src-tauri/src/main.rs       Robot connection (lines both ways), log downloads, video recording
 src-tauri/icons/            App icon source and platform icons
-docs/                       Connection screenshot and demo recording
+docs/                       Screenshots (made with the fake robot and test logs)
 .github/workflows/build.yml Platform tests, builds, and downloadable installers
 ```

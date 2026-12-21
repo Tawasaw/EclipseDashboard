@@ -88,6 +88,7 @@ function setViewerMode(mode) {
   $('replayClose').textContent = mode === 'live' ? 'Disconnect' : 'Close recording';
   $('backToLive').hidden = mode === 'live' || !window.liveConnected?.();
   $('replayWindow').value = mode === 'live' ? (replay.liveWindow ?? '15') : (replay.replayWindow ?? 'all');
+  showTransport();
 }
 
 function showReplay() {

@@ -25,13 +25,23 @@
   }
 
   /**
-   * The default layout: one chart per channel group ("/Shot/RpmTarget" → "Shot"), in file order.
+   * Groups left out of the default layout: AdvantageKit-compatible keys the robot logs for other tools
+   * (/SystemStats/EpochTimeMicros, /DriverStation/Enabled, Autonomous, AllianceStation). They stay in
+   * All channels and Add channel…; the enabled and Auto time shades every chart instead.
+   */
+  const DEFAULT_HIDDEN_GROUPS = ['SystemStats', 'DriverStation'];
+  const hiddenByDefault = name => DEFAULT_HIDDEN_GROUPS.includes(groupOf(name));
+
+  /**
+   * The default layout: one chart per channel group ("/Shot/RpmTarget" → "Shot"), in file order, without the
+   * DEFAULT_HIDDEN_GROUPS (they count as placed, so they stay out until added by hand).
    * A layout is keyed by channel name only, so the same layout works live and on any recording:
    *   {format, version: 1, charts: [{title, channels: [name, ...], size}], known: [every channel name placed]}
    */
   function defaultLayout(names) {
     const charts = new Map();
     for (const name of names) {
+      if (hiddenByDefault(name)) continue;
       const group = groupOf(name);
       if (!charts.has(group)) charts.set(group, {title: group, channels: [], size: 'standard'});
       charts.get(group).channels.push(name);
@@ -54,8 +64,8 @@
 
   /**
    * A saved layout applied to the channels of a log: charts keep the user's order and contents; channels the
-   * layout has never seen go to the chart named after their group (a new chart if there is none). Channels the
-   * user removed stay removed, because they are in `known`.
+   * layout has never seen go to the chart named after their group (a new chart if there is none; none for the
+   * DEFAULT_HIDDEN_GROUPS, as in the default). Channels the user removed stay removed, because they are in `known`.
    */
   function mergeLayout(saved, names) {
     const layout = validLayout(saved);
@@ -66,8 +76,8 @@
       if (known.has(name)) continue;
       const group = groupOf(name);
       let chart = layout.charts.find(c => c.title === group);
-      if (!chart) layout.charts.push(chart = {title: group, channels: [], size: 'standard'});
-      chart.channels.push(name);
+      if (!chart && !hiddenByDefault(name)) layout.charts.push(chart = {title: group, channels: [], size: 'standard'});
+      chart?.channels.push(name);
       known.add(name);
     }
     layout.known = [...known];
@@ -104,6 +114,41 @@
   function sinceRun(t, phases) {
     const run = phases.find(p => p.name === 'RUN');
     return run && t >= run.from ? t - run.from : null;
+  }
+
+  /**
+   * When the robot was enabled, from /DriverStation/Enabled, split by /DriverStation/Autonomous:
+   * [{from, to, auto}] in time order (the last interval runs to the end of the log). [] without Enabled.
+   */
+  function enabledIntervals(log) {
+    const enabled = log.channel('/DriverStation/Enabled'), auto = log.channel('/DriverStation/Autonomous');
+    if (!enabled || enabled.type !== 'boolean' || !enabled.values.length) return [];
+    const end = enabled.finish ?? log.end;
+    const autoAt = t => {
+      const i = auto && auto.type === 'boolean' ? indexAt(auto.times, t) : -1;
+      return i >= 0 && auto.values[i] === true;
+    };
+    const out = [];
+    const add = (from, to, isAuto) => {
+      if (!(to > from)) return;
+      const last = out[out.length - 1];
+      if (last && last.to === from && last.auto === isAuto) last.to = to;
+      else out.push({from, to, auto: isAuto});
+    };
+    for (let i = 0; i < enabled.values.length; i++) {
+      if (enabled.values[i] !== true) continue;
+      const from = enabled.times[i], to = Math.min(enabled.times[i + 1] ?? end, end);
+      // Split at every Autonomous change inside the enabled time.
+      let start = from;
+      if (auto) for (let k = 0; k < auto.times.length; k++) {
+        const t = auto.times[k];
+        if (t <= start || t >= to) continue;
+        add(start, t, autoAt(start));
+        start = t;
+      }
+      add(start, to, autoAt(start));
+    }
+    return out;
   }
 
   /** Index of the last time at or before t in a sorted array, or -1. */
@@ -317,16 +362,38 @@
     return {scale, x: x => box.left + (x - x0) * scale, y: y => box.top + (y1 - y) * scale};
   }
 
-  const INFO_ORDER = [['opMode', 'OpMode'], ['alliance', 'Alliance'], ['robot.name', 'Robot'], ['build', 'Build'], ['git', 'Git'], ['tree', 'Tree'],
-    ['started', 'Started'], ['program', 'Program'], ['diaglib', 'diaglib']];
+  const INFO_ORDER = [['opMode', 'OpMode'], ['alliance', 'Alliance'], ['mode', 'Mode'], ['robot.name', 'Robot'], ['build', 'Build'],
+    ['git', 'Git'], ['tree', 'Tree'], ['started', 'Started'], ['program', 'Program'], ['diaglib', 'diaglib']];
+  const OUTLINE_KEYS = ['robot.aheadIn', 'robot.behindIn', 'robot.leftIn', 'robot.rightIn'];
 
-  /** [label, value] rows for the run: the header first (falling back to /Metadata/*), then the logger summary. */
+  /**
+   * The Robot row: "Helios, 16.0 × 14.2 in (ahead 6.61, behind 9.39, left 7.52, right 6.69)" from robot.name
+   * and the outline keys; just the name without a usable outline; '' with neither.
+   */
+  function robotRowText(info) {
+    const name = robotName(info), o = outlineFromInfo(info);
+    if (!o) return name;
+    const size = (o.ahead + o.behind).toFixed(1) + ' × ' + (o.left + o.right).toFixed(1) + ' in';
+    const sides = ['ahead', 'behind', 'left', 'right'].map(k => k + ' ' + formatNumber(o[k])).join(', ');
+    return (name ? name + ', ' : '') + size + ' (' + sides + ')';
+  }
+
+  /**
+   * [label, value] rows for the run: the header first (falling back to /Metadata/*), then the logger summary.
+   * robot.name and the robot.*In outline keys fold into one Robot row (the raw keys stay when they do not make
+   * an outline, so a broken size is still visible).
+   */
   function runInfoRows(log) {
     const info = runInfo(log);
+    const robot = robotRowText(info), folded = new Set(['robot.name', ...(outlineFromInfo(info) ? OUTLINE_KEYS : [])]);
     const rows = [];
-    for (const [key, label] of INFO_ORDER) if (info[key] !== undefined && info[key] !== '') rows.push([label, String(info[key])]);
+    for (const [key, label] of INFO_ORDER) {
+      const value = key === 'robot.name' ? robot : info[key];
+      if (value !== undefined && value !== '') rows.push([label, String(value)]);
+    }
     for (const [key, value] of Object.entries(info))
-      if (!INFO_ORDER.some(([k]) => k === key)) rows.push([key, typeof value === 'string' ? value : JSON.stringify(value)]);
+      if (!INFO_ORDER.some(([k]) => k === key) && !folded.has(key))
+        rows.push([key, typeof value === 'string' ? value : JSON.stringify(value)]);
     if (!log.info && log.header) rows.push(['Header', log.header]);
     return rows;
   }
@@ -341,11 +408,49 @@
     return rows;
   }
 
+  // ---- Numbers for display ------------------------------------------------------------------------
+  // Readouts: at most 6 significant digits, fewer when the rest is only noise: double rounding (0.30000000000000004),
+  // float32 rounding (0.1f = 0.10000000149011612), or the REV Hub's 16.16 fixed point, which is how the PIDF
+  // gains come back (/Shooter/AppliedI 0.0500030517578125 = 3277/65536 → 0.05, F 12.199996948242188 → 12.2).
+  // The exact value goes in a tooltip (exactValue). Integers are shown whole: their digits are real.
+  const FIXED_POINT_STEP = 1 / 65536;
+  const MAX_DIGITS = 6;
+
+  /** How far from v a shorter decimal may be and still be the same logged value. */
+  function noiseOf(v) {
+    const size = Math.abs(v);
+    let noise = size * 1e-12;                                                    // double rounding
+    if (Math.fround(v) === v) noise = Math.max(noise, size * 2 ** -24);          // a float32
+    if (Number.isInteger(v * 65536)) noise = Math.max(noise, Math.min(FIXED_POINT_STEP / 2, size * 1e-4));   // 16.16
+    return noise;
+  }
+
+  /** A number trimmed of float noise, as a string. */
+  function formatNumber(v) {
+    if (typeof v === 'bigint') return v.toString();
+    if (Number.isNaN(v)) return 'NaN';
+    if (!Number.isFinite(v)) return v > 0 ? 'Infinity' : '-Infinity';
+    if (Number.isInteger(v)) return Math.abs(v) <= Number.MAX_SAFE_INTEGER ? String(v) : v.toPrecision(MAX_DIGITS);
+    if (Math.abs(v) >= 10 ** MAX_DIGITS) return String(Math.round(v));                   // whole units are enough
+    const noise = noiseOf(v);
+    for (let p = 1; p < MAX_DIGITS; p++) {
+      const r = Number(v.toPrecision(p));
+      if (Math.abs(r - v) <= noise) return String(r);
+    }
+    return String(Number(v.toPrecision(MAX_DIGITS)));
+  }
+
+  /** The value exactly as logged (for a tooltip): every digit of a number, the text of anything else. */
+  function exactValue(v) {
+    if (typeof v === 'number') return String(v);
+    if (typeof v === 'bigint') return v.toString();
+    return formatValue(v);
+  }
+
   function formatValue(v, unit = '') {
     if (v === undefined || v === null) return '—';
     let s;
-    if (typeof v === 'number') s = Number.isNaN(v) ? 'NaN' : Number.isInteger(v) ? String(v) : String(Number(v.toPrecision(6)));
-    else if (typeof v === 'bigint') s = v.toString();
+    if (typeof v === 'number' || typeof v === 'bigint') s = formatNumber(v);
     else if (typeof v === 'boolean') s = v ? 'true' : 'false';
     else if (typeof v === 'string') s = v;
     else if (Array.isArray(v)) s = '[' + v.map(x => formatValue(x)).join(', ') + ']';
@@ -356,7 +461,78 @@
     return unit && s !== '—' ? s + ' ' + unit : s;
   }
 
+  // Axis ticks: round steps (1, 2, 5 × 10^k), labels with the decimals the step needs, so neighbours always
+  // differ. When a label would not fit the axis (more than AXIS_CHARS characters) the whole axis uses exponent
+  // form ("1.05e-5"), and when even that is too long (a huge value over a small span, like
+  // /SystemStats/EpochTimeMicros) the axis shows "+n" from a base written once on the chart.
+  const AXIS_CHARS = 8;
+
+  /** The round step nearest span / count (1, 2 or 5 × 10^k, nearest on a log scale). */
+  function niceStep(span, count = 4) {
+    if (!(span > 0) || !Number.isFinite(span)) return 1;
+    const raw = span / Math.max(1, count), power = 10 ** Math.floor(Math.log10(raw)), f = raw / power;
+    return (f < Math.SQRT2 ? 1 : f < Math.sqrt(10) ? 2 : f < Math.sqrt(50) ? 5 : 10) * power;
+  }
+
+  const exponentOf = x => Math.floor(Math.log10(Math.abs(x)) + 1e-9);
+
+  /** Multiples of step as labels: all fixed ("0.050005"), or all exponent ("1.05e-5") when fixed is too long. */
+  function stepLabels(values, step, maxChars) {
+    const fixed = values.map(x => Math.abs(x) < step / 2 ? '0' : x.toFixed(Math.min(20, Math.max(0, -exponentOf(step)))));
+    if (fixed.every(l => l.length <= maxChars)) return fixed;
+    return values.map(x => {
+      if (Math.abs(x) < step / 2) return '0';
+      const digits = Math.max(0, Math.min(20, exponentOf(x) - exponentOf(step)));
+      return Number(x.toExponential(digits)).toExponential().replace('e+', 'e');
+    });
+  }
+
+  /** Multiples of step from lo to hi. */
+  function multiples(lo, hi, step) {
+    const values = [];
+    for (let k = Math.ceil(lo / step - 1e-6); k * step <= hi + step * 1e-6; k++) values.push(k * step);
+    return values;
+  }
+
+  /** {step, values}: the round step for about `count` intervals, finer when that leaves fewer than two ticks. */
+  function roundTicks(lo, hi, count) {
+    let step = niceStep(hi - lo, count), values = multiples(lo, hi, step);
+    for (let more = 2; values.length < 2 && more <= 16; more *= 2) values = multiples(lo, hi, step = niceStep(hi - lo, count * more));
+    return {step, values};
+  }
+
+  /**
+   * Ticks for a value axis from lo to hi, about `count` intervals: {ticks: [{v, label}], base}. `base` is null,
+   * or {v, label} when the labels are offsets from it ("+5e6" means base + 5e6).
+   */
+  function axisTicks(lo, hi, count = 4) {
+    if (!(hi > lo)) return {ticks: [{v: lo, label: formatNumber(lo)}], base: null};
+    const {step, values} = roundTicks(lo, hi, count);
+    if (!values.length) values.push(lo);
+    const plain = stepLabels(values, step, AXIS_CHARS);
+    if (plain.every(l => l.length <= AXIS_CHARS) && new Set(plain).size === plain.length)
+      return {ticks: values.map((v, i) => ({v, label: plain[i]})), base: null};
+    const base = values[0];
+    const offsets = stepLabels(values.map(v => v - base), step, AXIS_CHARS - 1);
+    return {ticks: values.map((v, i) => ({v, label: '+' + offsets[i]})), base: {v: base, label: baseLabel(base, step)}};
+  }
+
+  /** The base of an offset axis: every digit down to the step (integers whole while they are exact). */
+  function baseLabel(base, step) {
+    if (Number.isInteger(base) && Math.abs(base) <= Number.MAX_SAFE_INTEGER && step >= 1) return String(base);
+    const digits = Math.max(1, Math.min(21, exponentOf(base) - exponentOf(step) + 1));
+    return String(Number(base.toPrecision(digits)));
+  }
+
+  /** Ticks for the time axis (seconds, never offset): [{v, label}] with labels like "12.5 s". */
+  function timeTicks(t0, t1, count = 4) {
+    const {step, values} = roundTicks(t0, t1, count);
+    return stepLabels(values, step, 12).map((label, i) => ({v: values[i], label: label + ' s'}));
+  }
+
   const api = {groupOf, isInfoChannel, graphKind, graphable, defaultLayout, validLayout, mergeLayout, layoutKey,
+    DEFAULT_HIDDEN_GROUPS, hiddenByDefault, enabledIntervals, robotRowText,
+    formatNumber, exactValue, niceStep, axisTicks, timeTicks, AXIS_CHARS,
     eventsOf, phasesOf, sinceRun, indexAt, poseTrack, lastValid, runInfoRows, loggerRows, formatValue,
     runInfo, robotName, outlineFromInfo, centredOutline, customSize, robotSizeOptions, robotSizeKey, validRobotSize,
     robotOutline, outlineCaption, outlineRect, outlineRadius, rawTrack, defaultFieldView, localView, localTransform,

@@ -7,6 +7,8 @@ const replay = {runs: [], run: null, t: 0, timer: null, lastTick: 0, layout: nul
 const PHASE_COLORS = {INIT: '#dfe6ea', RUN: '#cfe8dc', STOP: '#f3d9cf'};
 const KIND_COLORS = {fault: '#b63a19', shot: '#007b63', phase: '#142d31', '': '#6a7f83'};
 const BAND_TINTS = ['#cfe8dc', '#f6dccb', '#d6e0f6', '#ecd6e7', '#efe4c4', '#d2e7ec'];
+// Chart backgrounds while the robot is enabled (/DriverStation/Enabled), tinted for Auto (/DriverStation/Autonomous).
+const ENABLED_SHADE = 'rgba(0, 123, 99, 0.08)', AUTO_SHADE = 'rgba(214, 140, 20, 0.11)';
 const SIZES = [['Standard', 'standard', false, false], ['Wide', 'wide', true, false], ['Tall', 'tall', false, true],
   ['Wide and tall', 'large', true, true]];
 
@@ -58,6 +60,7 @@ function prepareRun(name, bytes) {
     name, log, size: log.bytes,
     info: RM.runInfo(log),
     phases: RM.phasesOf(log),
+    enabled: RM.enabledIntervals(log),           // [{from, to, auto}]: shaded on every chart
     events: RM.eventsOf(log),
     pose, raw,
     view: RM.defaultFieldView(pose, raw),        // 'field' or 'local' (the raw Pinpoint path)
@@ -119,6 +122,7 @@ function selectRun(index) {
   replay.layout = loadLayout(run);
   replay.hidden = new Map();
   buildCharts();
+  $('enabledNote').hidden = !run.enabled.length;
   $('replaySignals').open = false;
   window.scrollTo(0, 0);
   drawReplay();
@@ -658,7 +662,8 @@ function buildCharts() {
       button.type = 'button';
       button.style.borderLeftColor = colors[i % colors.length];
       button.setAttribute('aria-pressed', String(!hidden.has(channel.name)));
-      button.title = channel.name + ' (' + channel.type + (channel.meta.policy ? ', ' + channel.meta.policy : '') + ')';
+      button.dataset.about = channel.name + ' (' + channel.type + (channel.meta.policy ? ', ' + channel.meta.policy : '') + ')';
+      button.title = button.dataset.about;
       button.onclick = () => {
         if (!hidden.delete(channel.name)) hidden.add(channel.name);
         button.setAttribute('aria-pressed', String(!hidden.has(channel.name)));
@@ -706,8 +711,13 @@ function drawReplayChart(chart) {
   const {details, canvas, message, channels, entries, hidden} = chart;
   const t = replay.t;
   channels.forEach((channel, i) => {
-    const text = shortName(channel.name, chart.spec.title) + '  ' + RM.formatValue(channel.valueAt(t), channel.unit);
-    if (entries[i].textContent !== text) entries[i].textContent = text;
+    const v = channel.valueAt(t);
+    const text = shortName(channel.name, chart.spec.title) + '  ' + RM.formatValue(v, channel.unit);
+    if (entries[i].textContent !== text) {
+      entries[i].textContent = text;
+      // The readout is trimmed to 6 significant digits; the tooltip keeps the value as logged.
+      entries[i].title = entries[i].dataset.about + (v === undefined ? '' : '\nValue: ' + RM.exactValue(v) + (channel.unit ? ' ' + channel.unit : ''));
+    }
   });
   if (!details.open || !details.isConnected || !channels.length) return;
   const lines = channels.filter(c => !hidden.has(c.name) && RM.graphKind(c.type) === 'line');
@@ -770,6 +780,14 @@ function renderBase(chart, lines, bands, [t0, t1], w, h, plotH, ratio) {
   let y = null;
   ctx.font = '12px system-ui';
 
+  // Enabled time shaded behind everything (AdvantageScope style), Auto in its own tint.
+  for (const e of replay.run.enabled) {
+    if (e.to <= t0 || e.from >= t1) continue;
+    const from = x(Math.max(t0, e.from)), to = x(Math.min(t1, e.to));
+    ctx.fillStyle = e.auto ? AUTO_SHADE : ENABLED_SHADE;
+    ctx.fillRect(from, 0, Math.max(1, to - from), h - AXIS);
+  }
+
   // Phase changes as faint dashed lines.
   ctx.strokeStyle = '#b9c7c0';
   ctx.setLineDash([3, 4]);
@@ -800,16 +818,19 @@ function renderBase(chart, lines, bands, [t0, t1], w, h, plotH, ratio) {
       lo -= pad;
       hi += pad;
       y = v => 8 + (hi - v) / (hi - lo) * (plotH - 16);
+      // Round ticks about every 40 px; labels precise enough to differ (RM.axisTicks).
+      const axis = RM.axisTicks(lo, hi, Math.max(2, Math.floor(plotH / 40)));
       ctx.fillStyle = '#516569';
-      for (let j = 0; j <= 4; j++) {
-        const v = lo + (hi - lo) * j / 4;
-        ctx.fillText(String(Number(v.toPrecision(4))), 1, y(v) + 4);
+      ctx.textAlign = 'right';
+      for (const tick of axis.ticks) {
+        ctx.fillText(tick.label, PLOT_LEFT - 6, y(tick.v) + 4);
         ctx.strokeStyle = '#dde5df';
         ctx.beginPath();
-        ctx.moveTo(PLOT_LEFT - 2, y(v));
-        ctx.lineTo(w - PLOT_RIGHT, y(v));
+        ctx.moveTo(PLOT_LEFT - 2, y(tick.v));
+        ctx.lineTo(w - PLOT_RIGHT, y(tick.v));
         ctx.stroke();
       }
+      ctx.textAlign = 'left';
       ctx.save();
       ctx.beginPath();
       ctx.rect(PLOT_LEFT, 0, plotW, plotH);
@@ -822,6 +843,17 @@ function renderBase(chart, lines, bands, [t0, t1], w, h, plotH, ratio) {
         ctx.stroke();
       });
       ctx.restore();
+      if (axis.base) {
+        // Offset axis: the ticks are "+n" from this base, written once in the corner of the plot.
+        const note = 'axis: ' + axis.base.label + ' + tick';
+        ctx.font = '11px system-ui';
+        const nw = ctx.measureText(note).width;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.fillRect(PLOT_LEFT + 2, plotH - 19, nw + 8, 15);
+        ctx.fillStyle = '#4b6465';
+        ctx.fillText(note, PLOT_LEFT + 6, plotH - 8);
+        ctx.font = '12px system-ui';
+      }
     } else {
       ctx.fillStyle = '#7a8d90';
       ctx.fillText(lines.every(c => !c.values.length) ? 'No values recorded'
@@ -835,7 +867,7 @@ function renderBase(chart, lines, bands, [t0, t1], w, h, plotH, ratio) {
     ctx.font = '11px system-ui';
     const label = shortName(c.name, chart.spec.title);
     ctx.fillText(label.length > 10 ? label.slice(0, 9) + '…' : label, 1, top + 12);
-    ctx.fillStyle = '#eef2ef';
+    ctx.fillStyle = 'rgba(20, 45, 49, 0.06)';         // see-through, so the enabled shade shows under it
     ctx.fillRect(PLOT_LEFT, top, plotW, BAND - 3);
     const tints = new Map();
     for (let i = Math.max(0, c.indexAt(t0)); i < c.values.length; i++) {
@@ -871,10 +903,10 @@ function renderBase(chart, lines, bands, [t0, t1], w, h, plotH, ratio) {
 
   ctx.fillStyle = '#516569';
   ctx.font = '12px system-ui';
-  for (let j = 0; j <= 4; j++) {
-    const t = t0 + span * j / 4, label = (span < 20 ? t.toFixed(1) : t.toFixed(0)) + ' s';
-    const width = ctx.measureText(label).width;
-    ctx.fillText(label, x(t) - (j === 0 ? 0 : j === 4 ? width : width / 2), h - 4);
+  // Round times about every 90 px, kept inside the canvas.
+  for (const tick of RM.timeTicks(t0, t1, Math.max(2, Math.floor(plotW / 90)))) {
+    const width = ctx.measureText(tick.label).width;
+    ctx.fillText(tick.label, Math.min(w - width - 1, Math.max(1, x(tick.v) - width / 2)), h - 4);
   }
   return {image, y};
 }
@@ -936,6 +968,8 @@ function showChannels() {
     const tr = element('tr', '');
     tr.append(...[channel.name, channel.type, channelText(channel, t), channel.type === 'struct:Pose2d' ? '' : channel.unit,
       channel.values.length.toLocaleString()].map(v => element('td', v)));
+    const v = channel.valueAt(t);
+    if (typeof v === 'number' || typeof v === 'bigint') tr.children[2].title = RM.exactValue(v);
     rows.push(tr);
   }
   $('replayValues').replaceChildren(...rows);

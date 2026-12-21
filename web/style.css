@@ -102,3 +102,6 @@ main:has(#replay:not([hidden])){max-width:none;padding:0 22px 20px}
 #replaySignals{margin-top:14px}
 #replaySignals summary{cursor:pointer;font-weight:650}
 #replaySignals td{font-size:14px;overflow-wrap:anywhere}
+.shade-note{font-size:12px;color:#4b6465;display:inline-flex;align-items:center;gap:4px;margin-left:auto}
+.shade-note .swatch{display:inline-block;width:14px;height:10px;border:1px solid #c8d4cf;border-radius:2px}
+.shade-note .swatch.enabled{background:rgba(0,123,99,.16)}.shade-note .swatch.auto{background:rgba(214,140,20,.22)}

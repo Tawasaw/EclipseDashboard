@@ -53,6 +53,56 @@ test('saved layout: kept as the user left it; new channels join their group; rem
   assert.deepEqual(RM.mergeLayout(merged, [...names, '/Shot/New', '/Fresh/Thing']), merged);
 });
 
+// The AdvantageKit-compatible keys the robot logs (SystemStats, DriverStation): not charted by default.
+const AK_NAMES = ['/DriverStation/Enabled', '/DriverStation/Autonomous', '/DriverStation/AllianceStation',
+  '/SystemStats/EpochTimeMicros', '/Robot/LoopMs', '/Shot/RpmTarget'];
+
+test('default layout: no charts for SystemStats and DriverStation; they stay out until added by hand', () => {
+  const layout = RM.defaultLayout(AK_NAMES);
+  assert.deepEqual(layout.charts.map(c => c.title), ['Robot', 'Shot']);
+  assert.deepEqual(layout.known, AK_NAMES);                      // placed, so a merge does not bring them back
+  assert.deepEqual(RM.mergeLayout(layout, AK_NAMES), layout);
+  assert.ok(RM.hiddenByDefault('/DriverStation/Enabled') && !RM.hiddenByDefault('/Driver/Station'));
+  // A layout saved before the robot logged them (it has never seen them): still no new charts.
+  const before = RM.defaultLayout(['/Robot/LoopMs', '/Shot/RpmTarget']);
+  const merged = RM.mergeLayout(before, AK_NAMES);
+  assert.deepEqual(merged.charts.map(c => c.title), ['Robot', 'Shot']);
+  assert.ok(AK_NAMES.every(n => merged.known.includes(n)));
+  // A layout saved with them as charts (the old default) loads as saved; new keys of the group join that chart.
+  const old = {format: RM.LAYOUT_FORMAT, version: 1, known: ['/DriverStation/Enabled', '/SystemStats/EpochTimeMicros', '/Robot/LoopMs'],
+    charts: [{title: 'DriverStation', channels: ['/DriverStation/Enabled'], size: 'standard'},
+      {title: 'SystemStats', channels: ['/SystemStats/EpochTimeMicros'], size: 'standard'},
+      {title: 'Robot', channels: ['/Robot/LoopMs'], size: 'wide'}]};
+  const kept = RM.mergeLayout(old, AK_NAMES);
+  assert.deepEqual(kept.charts.map(c => c.title), ['DriverStation', 'SystemStats', 'Robot', 'Shot']);
+  assert.deepEqual(kept.charts[0].channels, ['/DriverStation/Enabled', '/DriverStation/Autonomous', '/DriverStation/AllianceStation']);
+  // A channel the user added by hand to another chart stays there.
+  const mine = JSON.parse(JSON.stringify(layout));
+  mine.charts[0].channels.push('/DriverStation/Enabled');
+  assert.deepEqual(RM.mergeLayout(mine, AK_NAMES).charts[0].channels, ['/Robot/LoopMs', '/DriverStation/Enabled']);
+  // "Reset to groups" is the default again.
+  assert.deepEqual(RM.defaultLayout(AK_NAMES).charts.map(c => c.title), ['Robot', 'Shot']);
+});
+
+test('enabled time from /DriverStation/Enabled, split by /DriverStation/Autonomous', () => {
+  const ch = (type, times, values, finish = null) => ({type, times, values, finish});
+  const fake = (channels, end = 30) => ({end, channel: name => channels[name]});
+  assert.deepEqual(RM.enabledIntervals(log), []);                                  // no DriverStation keys
+  assert.deepEqual(RM.enabledIntervals(fake({'/DriverStation/Enabled': ch('boolean', [0, 6.4, 26.3], [false, true, false]),
+    '/DriverStation/Autonomous': ch('boolean', [0], [false])})), [{from: 6.4, to: 26.3, auto: false}]);
+  // An Auto, then TeleOp, in one run; the last enabled stretch runs to the end of the log.
+  const both = fake({
+    '/DriverStation/Enabled': ch('boolean', [0, 2, 17, 20, 22], [false, true, false, true, true]),
+    '/DriverStation/Autonomous': ch('boolean', [0, 10, 18], [true, true, false])}, 25);
+  assert.deepEqual(RM.enabledIntervals(both), [{from: 2, to: 17, auto: true}, {from: 20, to: 25, auto: false}]);
+  const mid = fake({'/DriverStation/Enabled': ch('boolean', [1], [true], 9),
+    '/DriverStation/Autonomous': ch('boolean', [0, 4], [true, false])}, 12);
+  assert.deepEqual(RM.enabledIntervals(mid), [{from: 1, to: 4, auto: true}, {from: 4, to: 9, auto: false}]);   // finish ends it
+  assert.deepEqual(RM.enabledIntervals(fake({'/DriverStation/Enabled': ch('boolean', [1, 3], [true, false])})),
+    [{from: 1, to: 3, auto: false}]);                                              // no Autonomous: TeleOp
+  assert.deepEqual(RM.enabledIntervals(fake({'/DriverStation/Enabled': ch('double', [1], [1])})), []);
+});
+
 test('a broken saved layout falls back to the default', () => {
   const names = RM.graphable(log);
   for (const bad of [null, 'x', {charts: []}, {format: RM.LAYOUT_FORMAT, charts: [{title: 3, channels: []}]},
@@ -103,6 +153,21 @@ test('run information and the STOP summary', () => {
 
 test('values for display', () => {
   assert.equal(RM.formatValue(undefined), '—');
+  // Float noise trimmed: the Hub's 16.16 fixed-point gains, float32 and double rounding; at most 6 digits.
+  assert.equal(RM.formatValue(0.0500030517578125), '0.05');
+  assert.equal(RM.formatValue(12.199996948242188), '12.2');
+  assert.equal(RM.formatValue(Math.fround(0.1)), '0.1');
+  assert.equal(RM.formatValue(Math.fround(2.95)), '2.95');
+  assert.equal(RM.formatValue(0.1 + 0.2), '0.3');
+  assert.equal(RM.formatValue(11.136600000000001, 'V'), '11.1366 V');
+  assert.equal(RM.formatValue(2278.3482944344705, 'ns'), '2278.35 ns');
+  assert.equal(RM.formatValue(0.100009), '0.100009');                              // real digits stay
+  assert.equal(RM.formatValue(0.0000123), '0.0000123');
+  assert.equal(RM.formatValue(2 ** -16), '0.00001526');                            // on the grid but tiny: not rounded to 0.00002
+  assert.equal(RM.formatValue(123456789.123), '123456789');
+  assert.equal(RM.formatValue(1797812646325000), '1797812646325000');              // integers are whole
+  assert.equal(RM.exactValue(0.0500030517578125), '0.0500030517578125');          // the tooltip keeps it all
+  assert.equal(RM.exactValue(9223372036854775807n), '9223372036854775807');
   assert.equal(RM.formatValue(NaN, 'deg'), 'NaN deg');
   assert.equal(RM.formatValue(1 / 3, 'in'), '0.333333 in');
   assert.equal(RM.formatValue(9223372036854775807n), '9223372036854775807');
@@ -127,7 +192,24 @@ test('robot outline from the log header (and /Metadata), with its caption', () =
   assert.equal(robot.choice, 'log');
   assert.deepEqual(robot.outline, RM.HELIOS);
   assert.equal(robot.caption, 'Robot: Helios, 16.0 × 14.2 in (from log)');
-  assert.ok(RM.runInfoRows(helios).some(([k, v]) => k === 'Robot' && v === 'Helios'));
+  assert.ok(RM.runInfoRows(helios).some(([k, v]) => k === 'Robot' && v.startsWith('Helios, ')));
+});
+
+test('Run panel: robot.name and the robot.*In keys fold into one Robot row', () => {
+  const rows = RM.runInfoRows(helios);
+  assert.deepEqual(rows.filter(([k]) => k === 'Robot'),
+    [['Robot', 'Helios, 16.0 × 14.2 in (ahead 6.61, behind 9.39, left 7.52, right 6.69)']]);
+  assert.ok(!rows.some(([k]) => k.startsWith('robot.')));
+  assert.ok(rows.some(([k]) => k === 'OpMode') && rows.some(([k]) => k === 'Git'));
+  const keys = {'robot.aheadIn': '6', 'robot.behindIn': '6', 'robot.leftIn': '7', 'robot.rightIn': '7'};
+  assert.equal(RM.robotRowText(keys), '12.0 × 14.0 in (ahead 6, behind 6, left 7, right 7)');
+  assert.equal(RM.robotRowText({'robot.name': 'Helios'}), 'Helios');
+  assert.equal(RM.robotRowText({}), '');
+  // A size that is not an outline keeps its raw keys, so the broken value is visible.
+  const broken = RM.runInfoRows({info: {opMode: 'X', 'robot.name': 'Helios', ...keys, 'robot.leftIn': 'oops', mode: 'TELEOP'}});
+  assert.deepEqual(broken.slice(0, 3), [['OpMode', 'X'], ['Mode', 'TELEOP'], ['Robot', 'Helios']]);
+  assert.ok(broken.some(([k, v]) => k === 'robot.leftIn' && v === 'oops'));
+  assert.ok(!broken.some(([k]) => k === 'robot.name'));
 });
 
 test('the Helios outline reproduces the box the replay drew before (RobotGeometry, mm)', () => {
@@ -271,4 +353,62 @@ test('real Auto with a field path stays on the field', {skip: !realAuto && 'real
   assert.equal(RM.rawTrack(realAuto), null);                                   // the raw channels are declared but empty
   assert.equal(RM.defaultFieldView(pose, RM.rawTrack(realAuto)), 'field');
   assert.equal(RM.robotOutline(RM.runInfo(realAuto), null).caption, 'Robot: Helios, 16.0 × 14.2 in (QUAL2 CAD)');
+});
+
+// ---- Axis labels ---------------------------------------------------------------------------------------
+
+test('axis ticks: round steps, labels that always differ, offsets for huge values over a small span', () => {
+  const cases = [[1797812646325000, 1797812661000000], [1797812646325000, 1797812743000000], [0.04999, 0.05001],
+    [4499.9, 4500.1], [-1, 1], [0, 5000], [1e-5, 1.1e-5], [1e9, 1e9 + 3], [10.9, 11.4], [-2e-5, 2e-5], [0, 1e7],
+    [12.1999, 12.2001], [1e20, 2e20], [0.0500030517578125, 12.199996948242188], [-4500.3, -4499.8]];
+  for (const [lo, hi] of cases) for (const count of [2, 4, 8]) {
+    const {ticks, base} = RM.axisTicks(lo, hi, count);
+    const what = lo + '..' + hi + ' /' + count + ': ' + ticks.map(t => t.label).join(' ');
+    assert.ok(ticks.length >= 2, what);
+    assert.equal(new Set(ticks.map(t => t.label)).size, ticks.length, what);         // no two alike
+    const slack = (hi - lo) * 1e-6;
+    assert.ok(ticks.every(t => t.v >= lo - slack && t.v <= hi + slack), what);
+    assert.ok(ticks.every(t => t.label.length <= RM.AXIS_CHARS), what);
+    // Every label reads back as its value (from the base when there is one), to the step.
+    const step = ticks[1].v - ticks[0].v;
+    for (const t of ticks) assert.ok(Math.abs((base ? base.v + Number(t.label) : Number(t.label)) - t.v) < step / 100, what);
+  }
+  const epoch = RM.axisTicks(1797812646325000, 1797812661000000);
+  assert.deepEqual(epoch.ticks.map(t => t.label), ['+0', '+5e6', '+1e7']);
+  assert.deepEqual(epoch.base, {v: 1797812650000000, label: '1797812650000000'});
+  assert.deepEqual(RM.axisTicks(4499.9, 4500.1, 2).ticks.map(t => t.label), ['4499.9', '4500.0', '4500.1']);
+  assert.deepEqual(RM.axisTicks(4499.9, 4500.1).ticks.map(t => t.label), ['4499.90', '4499.95', '4500.00', '4500.05', '4500.10']);
+  assert.deepEqual(RM.axisTicks(1797812490000000, 1797812598000000).ticks.map(t => t.label), ['+0', '+2e7', '+4e7', '+6e7', '+8e7']);
+  assert.deepEqual(RM.axisTicks(1e-5, 1.1e-5).ticks.map(t => t.label), ['1e-5', '1.02e-5', '1.04e-5', '1.06e-5', '1.08e-5', '1.1e-5']);
+  assert.deepEqual(RM.axisTicks(-1, 1).ticks.map(t => t.label), ['-1.0', '-0.5', '0', '0.5', '1.0']);
+  assert.equal(RM.axisTicks(0, 5000).base, null);
+  assert.deepEqual(RM.timeTicks(0, 26.3, 6).map(t => t.label), ['0 s', '5 s', '10 s', '15 s', '20 s', '25 s']);
+  assert.deepEqual(RM.timeTicks(0, 0.2, 4).map(t => t.label), ['0 s', '0.05 s', '0.10 s', '0.15 s', '0.20 s']);
+});
+
+// Real QUAL2 logs from 2026-12-21 with the robot.* size and the DriverStation keys (WPILOG_REAL or ~/Downloads).
+const DOWNLOADS = path.join(require('node:os').homedir(), 'Downloads', 'diaglib-logs', '');
+const realTeleopDs = realLog('2026_12_21__00_24_06__Red_Alliance.wpilog', DOWNLOADS + '2026_12_21__00_24_06__Red_Alliance.wpilog');
+const realAutoDs = realLog('2026_12_21__00_23_47__Red_Park_Auto_1_Qual_1.wpilog',
+  DOWNLOADS + '2026_12_21__00_23_47__Red_Park_Auto_1_Qual_1.wpilog');
+
+test('real TeleOp with DriverStation keys: enabled time, no DS charts, one Robot row', {skip: !realTeleopDs && 'real log missing'}, () => {
+  const names = RM.graphable(realTeleopDs);
+  assert.ok(names.includes('/DriverStation/Enabled') && names.includes('/SystemStats/EpochTimeMicros'));
+  const titles = RM.defaultLayout(names).charts.map(c => c.title);
+  assert.ok(!titles.includes('DriverStation') && !titles.includes('SystemStats') && titles.includes('Shot'));
+  const enabled = RM.enabledIntervals(realTeleopDs);
+  assert.equal(enabled.length, 1);
+  assert.equal(enabled[0].auto, false);
+  assert.ok(Math.abs(enabled[0].from - 6.38) < 0.01 && Math.abs(enabled[0].to - 26.34) < 0.01);
+  const rows = RM.runInfoRows(realTeleopDs);
+  assert.deepEqual(rows.find(([k]) => k === 'Robot'), ['Robot', 'Helios, 16.0 × 14.2 in (ahead 6.61, behind 9.39, left 7.52, right 6.69)']);
+  assert.ok(!rows.some(([k]) => k.startsWith('robot.')));
+  assert.deepEqual(rows.find(([k]) => k === 'Mode'), ['Mode', 'TELEOP']);
+});
+
+test('real Auto: its enabled time is Auto', {skip: !realAutoDs && 'real log missing'}, () => {
+  const enabled = RM.enabledIntervals(realAutoDs);
+  assert.equal(enabled.length, 1);
+  assert.equal(enabled[0].auto, true);
 });

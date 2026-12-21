@@ -574,7 +574,10 @@ function drawField() {
   if (now) {
     parts.push('X ' + now.x.toFixed(1) + ' in', 'Y ' + now.y.toFixed(1) + ' in', (((now.heading % 360) + 360) % 360).toFixed(1) + '°');
     if (t - now.t > 0.5) parts.push('last valid at ' + now.t.toFixed(2) + ' s');
-  } else if (!track.validCount) parts.push('No valid position in this log (all ' + track.times.length.toLocaleString() + ' poses are NaN)');
+  } else if (!track.times.length) parts.push('No position yet');           // INIT, before the first pose
+  else if (!track.validCount) parts.push(run.live
+    ? 'No valid position yet (all ' + track.times.length.toLocaleString() + ' poses so far are NaN)'
+    : 'No valid position in this log (all ' + track.times.length.toLocaleString() + ' poses are NaN)');
   else parts.push('No valid position yet');
   if (goal) parts.push('target X ' + goal.x.toFixed(1) + ', Y ' + goal.y.toFixed(1) + ', ' + goal.heading.toFixed(0) + '°');
   $('poseInfo').textContent = parts.join(' · ');

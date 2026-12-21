@@ -413,3 +413,67 @@ test('real Auto: its enabled time is Auto', {skip: !realAutoDs && 'real log miss
   assert.equal(enabled.length, 1);
   assert.equal(enabled[0].auto, true);
 });
+
+test('readouts by unit: only the digits the measurement means; exact values stay for the tooltip', () => {
+  const r = (v, unit, d) => RM.formatReading(v, unit, d);
+  // The table: in 0.1; mm, ticks, ticks/s, rpm, Hz whole; deg, deg/s 0.1; deg/min 0.01; in/s 0.1; V, A 0.01;
+  // ms 0.1; ns whole.
+  assert.equal(r(23.4567, 'in'), '23.5 in');
+  for (const unit of ['mm', 'ticks', 'ticks/s', 'rpm', 'Hz']) assert.equal(r(4499.62, unit), '4500 ' + unit);
+  assert.equal(r(135.04, 'deg'), '135.0 deg');
+  assert.equal(r(-12.36, 'deg/s'), '-12.4 deg/s');
+  assert.equal(r(0.0123, 'deg/min'), '0.01 deg/min');
+  assert.equal(r(31.25, 'in/s'), '31.3 in/s');
+  assert.equal(r(12.8421, 'V'), '12.84 V');
+  assert.equal(r(1.2345, 'A'), '1.23 A');
+  assert.equal(r(19.2006, 'ms'), '19.2 ms');
+  assert.equal(r(1450.6, 'ns'), '1451 ns');
+  assert.equal(r(4500, 'RPM'), '4500 RPM', 'units in any case');
+  // Smaller than the resolution: 0 with the unit, never -0.
+  assert.equal(r(0.0000259, 'in'), '0.0 in');
+  assert.equal(r(-0.0000259, 'in'), '0.0 in');
+  assert.equal(r(-0.4, 'rpm'), '0 rpm');
+  assert.equal(r(-0.004, 'V'), '0.00 V');
+  // No unit or an unknown one: 3 significant digits after the float noise is trimmed; whole numbers whole.
+  assert.equal(r(0.0500030517578125, ''), '0.05');
+  assert.equal(r(12.199996948242188, ''), '12.2');
+  assert.equal(r(0.0123456, ''), '0.0123');
+  assert.equal(r(1.5707963, 'rad'), '1.57 rad');
+  assert.equal(r(133485, ''), '133485');
+  assert.equal(r(4499.34, 'furlongs'), '4499 furlongs');
+  assert.equal(r(-0.00004, ''), '-0.00004', 'no unit: no resolution to round to');
+  // A "decimals" hint wins over the unit.
+  assert.equal(r(23.4567, 'in', 3), '23.457 in');
+  assert.equal(r(4499.62, 'rpm', 1), '4499.6 rpm');
+  assert.equal(r(0.0500030517578125, '', 4), '0.0500');
+  assert.equal(r(-0.0001, 'in', 2), '0.00 in');
+  assert.equal(r(7, '', '2'), '7.00', 'from JSON text too');
+  // Not numbers: as before.
+  assert.equal(r(true, ''), 'true');
+  assert.equal(r('IDLE', ''), 'IDLE');
+  assert.equal(r(undefined, 'in'), '—');
+  assert.ok(Number.isNaN(Number(r(NaN, 'in').split(' ')[0])));
+  assert.equal(RM.readingNumber(12.8421, 'V'), '12.84');
+  assert.equal(RM.exactValue(0.0000259), '0.0000259');
+});
+
+test('axis ticks: no more decimals than the unit means unless the ticks need them to differ', () => {
+  const labels = (lo, hi, d) => RM.axisTicks(lo, hi, 4, d).ticks.map(t => t.label);
+  assert.deepEqual(labels(0, 1, null), ['0', '0.2', '0.4', '0.6', '0.8', '1.0']);
+  assert.deepEqual(labels(0, 1, 0), ['0', '0.2', '0.4', '0.6', '0.8', '1.0'], 'rpm 0..1: whole numbers would repeat, so the decimals stay');
+  assert.deepEqual(labels(0.001, 0.009, 1), ['0.002', '0.004', '0.006', '0.008'], 'in: 0.0 four times would not do');
+  assert.deepEqual(labels(4499.2, 4499.8, 0), ['4499.2', '4499.4', '4499.6', '4499.8']);
+  assert.deepEqual(labels(10, 50, 1), labels(10, 50, null), 'coarse steps are left alone');
+  assert.equal(RM.axisDecimals([{unit: 'rpm', meta: {}}, {unit: 'V', meta: {}}]), 2);
+  assert.equal(RM.axisDecimals([{unit: 'rpm', meta: {}}, {unit: '', meta: {}}]), null);
+  assert.equal(RM.axisDecimals([{unit: '', meta: {decimals: 1}}]), 1);
+});
+
+test('the decimals hint comes from WPILOG metadata', () => {
+  const {WpiLogWriter} = require('./support/wpilog-writer');
+  const w = new WpiLogWriter('{}');
+  const id = w.start('/Turret/AngleDeg', 'double', '{"unit":"deg","policy":"every loop","decimals":2}', 0);
+  w.double(id, 12.3456, 1);
+  const c = WpiLog.parse(w.bytes()).channel('/Turret/AngleDeg');
+  assert.equal(RM.formatReading(c.last, c.unit, c.meta.decimals), '12.35 deg');
+});

@@ -68,6 +68,8 @@
       this.group = typeof spec.group === 'string' ? spec.group : RM.groupOf(spec.name);
       this.policy = typeof spec.policy === 'string' ? spec.policy : '';
       this.meta = {unit: this.unit, policy: this.policy};
+      // diaglib's optional display hint: show exactly this many decimals (RM.formatReading).
+      if (Number.isInteger(spec.decimals)) this.meta.decimals = spec.decimals;
       this.metadata = JSON.stringify(this.meta);
       this.start = null;
       this.finish = null;
@@ -242,6 +244,7 @@
       value: t.value === null || t.value === undefined ? NaN : num(t.value),
       initial: t.initial === undefined || t.initial === null ? null : num(t.initial),
       kind: t.kind === 'command' ? 'command' : 'number',
+      decimals: Number.isInteger(t.decimals) ? t.decimals : null,
       readonly: t.readonly === true,
     };
   }

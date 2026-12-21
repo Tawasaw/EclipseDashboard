@@ -960,7 +960,7 @@ function drawReplayChart(chart) {
   const t = replay.t;
   channels.forEach((channel, i) => {
     const v = channel.valueAt(t);
-    const text = shortName(channel.name, chart.spec.title) + '  ' + RM.formatValue(v, channel.unit);
+    const text = shortName(channel.name, chart.spec.title) + '  ' + RM.formatReading(v, channel.unit, channel.meta.decimals);
     if (entries[i].textContent !== text) {
       entries[i].textContent = text;
       // The readout is trimmed to 6 significant digits; the tooltip keeps the value as logged.
@@ -1067,7 +1067,7 @@ function renderBase(chart, lines, bands, [t0, t1], w, h, plotH, ratio) {
       hi += pad;
       y = v => 8 + (hi - v) / (hi - lo) * (plotH - 16);
       // Round ticks about every 40 px; labels precise enough to differ (RM.axisTicks).
-      const axis = RM.axisTicks(lo, hi, Math.max(2, Math.floor(plotH / 40)));
+      const axis = RM.axisTicks(lo, hi, Math.max(2, Math.floor(plotH / 40)), RM.axisDecimals(lines));
       ctx.fillStyle = '#516569';
       ctx.textAlign = 'right';
       for (const tick of axis.ticks) {
@@ -1205,7 +1205,7 @@ function channelText(channel, t) {
   if (channel.type === 'struct:Pose2d' && v)
     return Number.isFinite(v.x) ? 'x ' + (v.x / RM.METERS_PER_INCH).toFixed(1) + ' in, y ' + (v.y / RM.METERS_PER_INCH).toFixed(1) +
       ' in, ' + (v.heading * 180 / Math.PI).toFixed(1) + '°' : 'NaN';
-  return RM.formatValue(v);
+  return RM.readingNumber(v, channel.unit, channel.meta.decimals);
 }
 
 function showChannels() {

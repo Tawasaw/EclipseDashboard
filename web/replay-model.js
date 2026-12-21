@@ -477,7 +477,7 @@
     const rows = [];
     for (const [name, c] of log.channels) {
       if (!name.startsWith('/Logger/') || !c.values.length) continue;
-      rows.push([name.slice(8), formatValue(c.last, c.unit)]);
+      rows.push([name.slice(8), formatReading(c.last, c.unit, c.meta?.decimals)]);
     }
     return rows;
   }
@@ -537,6 +537,60 @@
     return unit && s !== '—' ? s + ' ' + unit : s;
   }
 
+  // ---- Readouts by unit ------------------------------------------------------------------------------
+  // A readout shows only the digits the measurement means (legend chips, the status bar, the Run card, the
+  // tunables' values, All channels): a resolution per unit, or exactly `decimals` when the channel's
+  // metadata (WPILOG) or DESCRIBE entry gives it (diaglib's optional hint). Unknown units: 3 significant
+  // digits after trimming float noise. The exact value stays in the tooltip (exactValue); graphs draw the data.
+  const UNIT_DECIMALS = {in: 1, mm: 0, ticks: 0, 'ticks/s': 0, rpm: 0, hz: 0, deg: 1, 'deg/s': 1, 'deg/min': 2,
+    'in/s': 1, v: 2, a: 2, ms: 1, ns: 0};
+
+  /** Decimals for a reading: the channel's own hint, else the unit's, else null (3 significant digits). */
+  function decimalsFor(unit, decimals) {
+    const d = typeof decimals === 'string' && decimals.trim() !== '' ? Number(decimals) : decimals;
+    if (Number.isInteger(d) && d >= 0 && d <= 15) return d;
+    const known = UNIT_DECIMALS[String(unit ?? '').trim().toLowerCase()];
+    return known === undefined ? null : known;
+  }
+
+  /** v with d decimals, never "-0.0" (a tiny negative value is 0 at this resolution). */
+  function fixedText(v, d) {
+    const s = v.toFixed(d);
+    return /^-0(\.0*)?$/.test(s) ? s.slice(1) : s;
+  }
+
+  /** A number at 3 significant digits (whole numbers and values of 1000 or more as whole numbers). */
+  function significantText(v) {
+    if (Number.isInteger(v) || Math.abs(v) >= 1000) return fixedText(Math.round(v), 0);
+    const trimmed = Number(formatNumber(v));
+    const s = String(Number(trimmed.toPrecision(3)));
+    return s === '-0' ? '0' : s;
+  }
+
+  /** A readout without its unit: a number at the unit's resolution (see above), anything else as formatValue. */
+  function readingNumber(v, unit = '', decimals = null) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return formatValue(v);
+    const d = decimalsFor(unit, decimals);
+    return d === null ? significantText(v) : fixedText(v, d);
+  }
+
+  /** A readout with its unit ("12.84 V", "0.0 in"). */
+  function formatReading(v, unit = '', decimals = null) {
+    const s = readingNumber(v, unit, decimals);
+    return unit && s !== '—' ? s + ' ' + unit : s;
+  }
+
+  /** The decimals an axis may show for a chart's channels: the largest of theirs, null if any has no rule. */
+  function axisDecimals(channels) {
+    let most = -1;
+    for (const c of channels) {
+      const d = decimalsFor(c.unit, c.meta?.decimals);
+      if (d === null) return null;
+      most = Math.max(most, d);
+    }
+    return most < 0 ? null : most;
+  }
+
   // Axis ticks: round steps (1, 2, 5 × 10^k), labels with the decimals the step needs, so neighbours always
   // differ. When a label would not fit the axis (more than AXIS_CHARS characters) the whole axis uses exponent
   // form ("1.05e-5"), and when even that is too long (a huge value over a small span, like
@@ -581,11 +635,16 @@
    * Ticks for a value axis from lo to hi, about `count` intervals: {ticks: [{v, label}], base}. `base` is null,
    * or {v, label} when the labels are offsets from it ("+5e6" means base + 5e6).
    */
-  function axisTicks(lo, hi, count = 4) {
-    if (!(hi > lo)) return {ticks: [{v: lo, label: formatNumber(lo)}], base: null};
+  function axisTicks(lo, hi, count = 4, maxDecimals = null) {
+    if (!(hi > lo)) return {ticks: [{v: lo, label: maxDecimals === null ? formatNumber(lo) : fixedText(lo, maxDecimals)}], base: null};
     const {step, values} = roundTicks(lo, hi, count);
     if (!values.length) values.push(lo);
-    const plain = stepLabels(values, step, AXIS_CHARS);
+    let plain = stepLabels(values, step, AXIS_CHARS);
+    // No more decimals than the channels' unit means, unless the ticks need them to differ.
+    if (maxDecimals !== null && plain.some(l => /^-?\d+\.\d+$/.test(l) && l.split('.')[1].length > maxDecimals)) {
+      const capped = values.map(v => fixedText(v, maxDecimals));
+      if (new Set(capped).size === capped.length) plain = capped;
+    }
     if (plain.every(l => l.length <= AXIS_CHARS) && new Set(plain).size === plain.length)
       return {ticks: values.map((v, i) => ({v, label: plain[i]})), base: null};
     const base = values[0];
@@ -608,7 +667,7 @@
 
   const api = {groupOf, isInfoChannel, graphKind, graphable, defaultLayout, validLayout, mergeLayout, layoutKey, oldLayoutKey, fieldSources, pathAt,
     DEFAULT_HIDDEN_GROUPS, hiddenByDefault, enabledIntervals, robotRowText,
-    formatNumber, exactValue, niceStep, axisTicks, timeTicks, AXIS_CHARS,
+    formatNumber, exactValue, formatReading, readingNumber, decimalsFor, axisDecimals, UNIT_DECIMALS, niceStep, axisTicks, timeTicks, AXIS_CHARS,
     eventOf, eventsOf, phasesOf, sinceRun, enabledFromPhases, autonomousOf, indexAt, poseTrack, lastValid, runInfoRows, loggerRows, formatValue,
     runInfo, robotName, outlineFromInfo, centredOutline, customSize, robotSizeOptions, robotSizeKey, validRobotSize,
     robotOutline, outlineCaption, outlineRect, outlineRadius, rawTrack, defaultFieldView, localView, localTransform,

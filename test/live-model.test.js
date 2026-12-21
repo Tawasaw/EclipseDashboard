@@ -333,7 +333,7 @@ test('values from DATA text: Java doubles, int64, booleans, poses, pose arrays',
   assert.ok(Number.isNaN(bad.x));
   assert.equal(LM.parseValue('string', 'a;b'), 'a;b');
   assert.deepEqual(LM.tunableOf({name: '/A', min: null, max: 5, value: null}),
-    {name: '/A', type: 'double', unit: '', min: -Infinity, max: 5, value: NaN, initial: null, kind: 'number', readonly: false});
+    {name: '/A', type: 'double', unit: '', min: -Infinity, max: 5, value: NaN, initial: null, kind: 'number', decimals: null, readonly: false});
 });
 
 test('enabled time from phases (live: no DriverStation channels) and the Auto tint from run.mode', () => {

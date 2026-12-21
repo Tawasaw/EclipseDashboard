@@ -351,7 +351,7 @@ function showTunables(force = false) {
   $('tuneState').textContent = offline ? 'Disconnected' : readonly ? 'Read-only: tuning is off on the robot' : '';
 }
 
-const valueText = v => Number.isFinite(v) ? RM.formatNumber(v) : '—';
+const valueText = (v, t) => Number.isFinite(v) ? RM.readingNumber(v, t?.unit, t?.decimals) : '—';
 const limitText = v => v === -Infinity ? '−∞' : v === Infinity ? '∞' : RM.formatNumber(v);
 
 function editor(t, offline) {
@@ -400,16 +400,17 @@ function editor(t, offline) {
 function updateTunable(t) {
   const r = live.rows.get(t.name);
   if (!r) return;
-  const text = valueText(t.value);
+  const text = valueText(t.value, t);
   r.now.textContent = t.kind === 'command' ? (Number.isFinite(t.value) ? 'last ' + text : '') : text + (t.unit ? ' ' + t.unit : '');
   const changed = t.kind !== 'command' && t.initial !== null && Number.isFinite(t.value) && t.value !== t.initial;
   r.now.title = (Number.isFinite(t.value) ? 'Exact: ' + RM.exactValue(t.value) : '') +
     (t.initial !== null ? '\nAt declaration: ' + RM.exactValue(t.initial) : '');
   r.row.classList.toggle('changed', changed);
-  r.now.dataset.initial = changed ? 'was ' + valueText(t.initial) : '';
+  r.now.dataset.initial = changed ? 'was ' + valueText(t.initial, t) : '';
   // Keep the editor in step with the robot unless the user is typing in it.
   if (document.activeElement !== r.input && (r.input.value === r.synced || r.input.value === '')) {
-    r.input.value = Number.isFinite(t.value) ? text : '';
+    // The editor keeps every meaningful digit (only float noise trimmed), so Apply never rounds a gain.
+    r.input.value = Number.isFinite(t.value) ? RM.formatNumber(t.value) : '';
     r.synced = r.input.value;
   }
 }

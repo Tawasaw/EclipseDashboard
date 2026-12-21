@@ -121,8 +121,30 @@ async function openChosen(event, add) {
     event.target.value = '';
   }
 }
+
+/** On macOS the desktop app picks files itself (Backend.pickFiles): `open` gets the chosen paths. */
+function pickWithBackend(input, kind, open) {
+  input.addEventListener('click', async event => {
+    if (!window.Backend?.pickFiles) return;
+    event.preventDefault();
+    const paths = await window.Backend.pickFiles(kind).catch(e => { notifyReplay(String(e?.message ?? e)); return null; });
+    if (paths?.length) await open(paths);
+  });
+}
+const baseName = path => path.split(/[\\/]/).pop();
+async function openPaths(paths, add) {
+  try {
+    const list = await Promise.all(paths.map(async path => ({name: baseName(path), bytes: await window.Backend.readLog(path)})));
+    openRecordings(list, add);
+  } catch (e) {
+    const message = String(e?.message ?? e);
+    if (add) notifyReplay(message); else $('failure').textContent = message;
+  }
+}
 $('matchFile').onchange = event => openChosen(event, false);
 $('replayAdd').onchange = event => openChosen(event, true);
+pickWithBackend($('matchFile'), 'wpilog', paths => openPaths(paths, false));
+pickWithBackend($('replayAdd'), 'wpilog', paths => openPaths(paths, true));
 $('replayClose').onclick = () => replay.mode === 'live' ? window.disconnectLive() : closeReplay();
 $('backToLive').onclick = () => { replay.replayWindow = $('replayWindow').value; window.backToLive(); };
 $('replayRun').onchange = () => selectRun(Number($('replayRun').value));
@@ -754,13 +776,20 @@ $('exportLayout').onclick = async () => {
   }
 };
 
-$('importLayout').onchange = async event => {
+$('importLayout').onchange = event => {
   const file = event.target.files[0];
   event.target.value = '';
+  if (file) importLayoutText(file.name, () => file.text());
+};
+pickWithBackend($('importLayout'), 'json', paths => importLayoutText(baseName(paths[0]), () => window.Backend.readLayout(paths[0])));
+
+/** Imports an AdvantageScope layout: `name` for the messages, `readText` gives the file's text. */
+async function importLayoutText(name, readText) {
+  const file = {name};
   const run = replay.run;
-  if (!file || !run) return;
+  if (!run) return;
   try {
-    const layout = AS.fromAdvantageScope(JSON.parse(await file.text()));
+    const layout = AS.fromAdvantageScope(JSON.parse(await readText()));
     if (replay.run !== run) return;
     if (layout.robotSize) save(robotSizeKeyOf(run), JSON.stringify(layout.robotSize));
     replay.layout = RM.mergeLayout(layout, run.graphable);
@@ -776,9 +805,9 @@ $('importLayout').onchange = async event => {
     $('layoutInfo').hidden = false;
     notifyReplay('');
   } catch (e) {
-    notifyReplay(file.name + ': ' + (e instanceof SyntaxError ? 'not a JSON file' : e.message));
+    notifyReplay(file.name + ': ' + (e instanceof SyntaxError ? 'not a JSON file' : String(e?.message ?? e)));
   }
-};
+}
 
 // ---- Field sources: the pose and the planned path (the layout's 2D Field tab) -------------------------
 

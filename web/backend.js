@@ -12,6 +12,7 @@
 //   downloadLog(name, folder, partial) (partial: still recording, saved as <stem>.partial.wpilog),
 //   downloadProgress() → {name, received, size, state, error, path, partial}, cancelDownload()
 //   deleteLog(name), readLog(path) → ArrayBuffer, defaultLogFolder(), pickFolder() → path or null, openFolder(path)
+//   pickFiles(kind) → paths or null (macOS only, else undefined: kind 'wpilog' or 'json'), readLayout(path) → text
 window.Backend = (() => {
   if (window.FakeBackend) return window.FakeBackend;
   const tauri = window.__TAURI__?.core;
@@ -36,5 +37,8 @@ window.Backend = (() => {
     defaultLogFolder: () => invoke('default_log_folder'),
     pickFolder: () => invoke('pick_folder'),
     openFolder: path => invoke('open_folder', {path}),
+    // macOS: AppleScript's picker instead of WebKit's (wry aborts the app when AppKit gives it no panel).
+    pickFiles: /Mac/.test(navigator.userAgent) ? kind => invoke('pick_files', {kind}) : undefined,
+    readLayout: path => invoke('read_layout', {path}),
   };
 })();

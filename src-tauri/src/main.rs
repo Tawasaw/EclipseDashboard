@@ -749,6 +749,45 @@ async fn pick_folder() -> Result<Option<String>> {
     .map_err(|e| e.to_string())?
 }
 
+/// The file picker on macOS, through AppleScript like pick_folder. WebKit's own picker (an `<input
+/// type=file>`) goes through wry, which aborts the whole app when AppKit returns no NSOpenPanel (seen on
+/// macOS 27.2 after a long session). `kind` is "wpilog" (several files) or "json" (one layout file).
+/// None when the user cancels.
+#[tauri::command]
+async fn pick_files(kind: String) -> Result<Option<Vec<String>>> {
+    let script = match kind.as_str() {
+        "wpilog" => "set out to \"\"\nrepeat with f in (choose file with prompt \"Match logs (.wpilog)\" of type {\"wpilog\"} with multiple selections allowed)\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out",
+        "json" => "POSIX path of (choose file with prompt \"AdvantageScope layout (.json)\" of type {\"public.json\", \"json\"})",
+        _ => return Err(format!("Unknown file kind: {kind}")),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let output = Command::new("osascript")
+            .args(["-e", script])
+            .output()
+            .map_err(|e| format!("No file picker ({e})"))?;
+        let paths: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect();
+        Ok(if paths.is_empty() { None } else { Some(paths) })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A chosen layout file's text (pick_files "json").
+#[tauri::command]
+async fn read_layout(path: String) -> Result<String> {
+    if !path.to_lowercase().ends_with(".json") {
+        return Err("Not a .json file".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || fs::read_to_string(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(ioerr)
+}
+
 #[tauri::command]
 fn open_folder(path: String) -> Result<()> {
     fs::create_dir_all(&path).map_err(ioerr)?;
@@ -812,6 +851,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            pick_files,
+            read_layout,
             connect,
             send_line,
             disconnect,

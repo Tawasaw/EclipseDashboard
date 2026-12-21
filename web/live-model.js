@@ -21,6 +21,18 @@
   const KEPT_RUNS = 4;               // runs kept for a frozen view and reconnects
   const SDK_WARNING = '/Robot/SdkWarning', SDK_ERROR = '/Robot/SdkError';
   const BATTERY = '/Robot/BatteryV', LOOP = '/Robot/LoopMs', PHASE = '/Robot/Phase';
+  // The battery for the status bar: /Robot/BatteryV, else (it has no value yet in INIT) the Control Hub's
+  // input voltage, else the shooter's supply.
+  const BATTERY_CHANNELS = [BATTERY, '/Power/ControlHubV', '/Shooter/SupplyV'];
+
+  /** {value, name}: the latest battery voltage of a run from the first of BATTERY_CHANNELS with a number. */
+  function batteryOf(run) {
+    for (const name of BATTERY_CHANNELS) {
+      const v = run?.channel(name)?.last;
+      if (typeof v === 'number' && Number.isFinite(v)) return {value: v, name};
+    }
+    return {value: undefined, name: ''};
+  }
 
   function indexAt(times, t) {
     let lo = 0, hi = times.length;
@@ -491,7 +503,7 @@
   }
 
   const api = {LiveClient, LiveRun, LiveChannel, LiveStore, parsePose, parsePoses, parseValue, tunableOf, rangeText,
-    numberText, ERROR_TEXT, OLD_ROBOT, PROTOCOL_VERSION, DEFAULT_RATE_HZ, BUFFER_SECONDS, SDK_WARNING, SDK_ERROR,
+    numberText, batteryOf, BATTERY_CHANNELS, ERROR_TEXT, OLD_ROBOT, PROTOCOL_VERSION, DEFAULT_RATE_HZ, BUFFER_SECONDS, SDK_WARNING, SDK_ERROR,
     BATTERY, LOOP, PHASE};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.LiveModel = api;

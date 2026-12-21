@@ -345,3 +345,19 @@ test('enabled time from phases (live: no DriverStation channels) and the Auto ti
   assert.equal(RM.autonomousOf({}), null);
   assert.equal(RM.eventOf(1, 'SDK error: OpMode stuck in stop()').kind, 'fault');
 });
+
+test('decimals from DESCRIBE; the status bar battery falls back to the Control Hub, then the shooter supply', () => {
+  const run = new LM.LiveRun({file: 'x.wpilog'});
+  run.describe([{name: '/Turret/AngleDeg', type: 'double', unit: 'deg', decimals: 2}, {name: '/Robot/BatteryV', type: 'double', unit: 'V'},
+    {name: '/Power/ControlHubV', type: 'double', unit: 'V'}, {name: '/Shooter/SupplyV', type: 'double', unit: 'V'}]);
+  assert.equal(run.channel('/Turret/AngleDeg').meta.decimals, 2);
+  assert.equal(run.channel('/Robot/BatteryV').meta.decimals, undefined);
+  assert.deepEqual(LM.batteryOf(run), {value: undefined, name: ''});
+  run.data(['1000', '1.5', '', '', '12.9']);
+  assert.deepEqual(LM.batteryOf(run), {value: 12.9, name: '/Shooter/SupplyV'});
+  run.data(['2000', '1.5', '', '13.02', '12.9']);
+  assert.deepEqual(LM.batteryOf(run), {value: 13.02, name: '/Power/ControlHubV'});
+  run.data(['3000', '1.5', '12.84', '13.02', '12.9']);
+  assert.deepEqual(LM.batteryOf(run), {value: 12.84, name: '/Robot/BatteryV'});
+  assert.equal(LM.tunableOf({name: '/P', decimals: 4}).decimals, 4);
+});

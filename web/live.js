@@ -288,11 +288,11 @@ function showStatus(override) {
   setItem('sbServer', server, live.ended ? 'bad' : client?.state === 'live' ? 'good' : '', live.ended);
   if (!client) return;
   setItem('sbRun', run ? (run.opMode || 'OpMode') + ' · ' + (run.phase || '…') : 'No OpMode (server idle)', run ? 'phase-' + run.phase : '');
-  const battery = run?.channel(LM.BATTERY)?.last;
-  setItem('sbBattery', Number.isFinite(battery) ? 'Battery ' + battery.toFixed(1) + ' V' : 'Battery —',
-    Number.isFinite(battery) && battery < 12 ? 'warn' : '', '/Robot/BatteryV');
+  const {value: battery, name: batteryName} = LM.batteryOf(run);
+  setItem('sbBattery', Number.isFinite(battery) ? 'Battery ' + RM.formatReading(battery, 'V') : 'Battery —',
+    Number.isFinite(battery) && battery < 12 ? 'warn' : '', batteryName || LM.BATTERY_CHANNELS.join(', then '));
   const loop = recentMean(run?.channel(LM.LOOP), 1);
-  setItem('sbLoop', loop !== undefined ? 'Loop ' + loop.toFixed(1) + ' ms' : 'Loop —', loop > 40 ? 'warn' : '',
+  setItem('sbLoop', loop !== undefined ? 'Loop ' + RM.formatReading(loop, 'ms') : 'Loop —', loop > 40 ? 'warn' : '',
     '/Robot/LoopMs, mean of the last second');
   setItem('sbLink', client.rtt !== null ? 'Link ' + Math.round(client.rtt) + ' ms' : 'Link —', client.rtt > 250 ? 'warn' : '');
   const age = client.lastData ? Date.now() - client.lastData : 0;

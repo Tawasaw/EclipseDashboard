@@ -61,6 +61,7 @@ window.connectLive = async (host, port) => {
   client.on('tunables', () => showTunables(true));
   client.on('tune', t => updateTunable(t));
   client.on('notice', message => notifyReplay(message));
+  client.on('describe', ({newRun}) => { if (id === live.generation && newRun) window.refreshRobotLogs?.(); });
   client.start();
   pollLoop(id, client);
 };
@@ -76,6 +77,7 @@ function becameLive(host, port) {
   live.tuneKey = '';
   showCameraPorts();
   update(true);
+  window.refreshRobotLogs?.();
 }
 
 function robotRefused(problem) {

@@ -254,6 +254,7 @@ struct Session {
     record_enabled: bool,
     record_port: u16,
     recording: String,
+    download: Option<Download>,
 }
 
 impl Session {
@@ -555,6 +556,333 @@ fn open_runs(app: tauri::AppHandle) -> Result<()> {
     Ok(())
 }
 
+// ---- Robot logs: LOGS, GETLOG, DELLOG on a connection of their own (live data keeps flowing) ---------
+
+/// The names GETLOG and DELLOG accept (protocol.md): a plain *.wpilog file name, so it is also safe to join
+/// to the download folder.
+fn valid_log_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name.ends_with(".wpilog")
+        && !name.starts_with('.')
+        && !name
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
+}
+
+/// An ERR reply as a sentence (the same words as web/logs-model.js).
+fn err_text(line: &str, op: &str) -> String {
+    let rest = line.strip_prefix("ERR ").unwrap_or(line);
+    let (code, text) = rest.split_once(' ').unwrap_or((rest, ""));
+    match (op, code) {
+        (_, "busy") if text.contains("too many clients") => {
+            "The robot already has 8 connections: close one and retry".into()
+        }
+        ("logs", "unknown") => "This robot’s diaglib does not list logs (it needs diaglib 1.0)".into(),
+        ("getlog", "unknown") => "The robot has no log of that name (deleted?)".into(),
+        ("dellog", "unknown") => "The robot has no log of that name (deleted already?)".into(),
+        (_, "invalid") => "Not a log file name the robot accepts".into(),
+        ("getlog", "io") => "The robot could not read the file".into(),
+        ("dellog", "io") => "The robot could not delete the file".into(),
+        ("dellog", "busy") => "Still recording: stop the OpMode first".into(),
+        _ if line.starts_with("ERR ") => format!("The robot refused: {}", if text.is_empty() { code } else { text }),
+        _ => format!("Unexpected reply from the robot: {}", line.chars().take(80).collect::<String>()),
+    }
+}
+
+/// The next reply line (OK, ERR, LOGLIST, LOGDATA, PONG), past any push such as DROPPED.
+fn reply_line(reader: &mut impl BufRead) -> Result<String> {
+    loop {
+        let line = read_line(reader, MAX_LINE_BYTES)
+            .map_err(ioerr)?
+            .ok_or("The robot closed the connection before answering")?;
+        let word = line.split(' ').next().unwrap_or("");
+        if matches!(word, "OK" | "ERR" | "LOGLIST" | "LOGDATA" | "PONG") {
+            return Ok(line);
+        }
+    }
+}
+
+/// Reads GETLOG's reply into `out`: the LOGDATA line, then exactly its size in bytes. `progress(received,
+/// size)` returns false to cancel. Fails (and `out` must be thrown away) on anything short of the size.
+fn receive_log(
+    reader: &mut impl BufRead,
+    name: &str,
+    out: &mut impl Write,
+    mut progress: impl FnMut(u64, u64) -> bool,
+) -> Result<u64> {
+    let line = reply_line(reader)?;
+    if line.starts_with("ERR ") {
+        return Err(err_text(&line, "getlog"));
+    }
+    let header = line
+        .strip_prefix("LOGDATA ")
+        .and_then(|rest| rest.rsplit_once(' '))
+        .ok_or_else(|| err_text(&line, "getlog"))?;
+    if header.0 != name {
+        return Err(format!("The robot sent another log ({})", header.0));
+    }
+    let size: u64 = header
+        .1
+        .parse()
+        .map_err(|_| format!("The robot sent a bad size: {line}"))?;
+    let mut received = 0u64;
+    let mut buf = vec![0u8; 1 << 16];
+    if !progress(0, size) {
+        return Err("Cancelled".into());
+    }
+    while received < size {
+        let want = buf.len().min((size - received) as usize);
+        let n = match reader.read(&mut buf[..want]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("Only {received} of {size} bytes arrived ({e}): not saved")),
+        };
+        if n == 0 {
+            return Err(format!("Only {received} of {size} bytes arrived: not saved"));
+        }
+        out.write_all(&buf[..n]).map_err(ioerr)?;
+        received += n as u64;
+        if !progress(received, size) {
+            return Err("Cancelled".into());
+        }
+    }
+    Ok(size)
+}
+
+/// Downloads into `folder/name` through `name.part`: the file appears only when every byte has arrived
+/// (a partial download is deleted, never saved).
+fn save_log(
+    reader: &mut impl BufRead,
+    name: &str,
+    folder: &Path,
+    progress: impl FnMut(u64, u64) -> bool,
+) -> Result<PathBuf> {
+    if !valid_log_name(name) {
+        return Err("Not a log file name".into());
+    }
+    fs::create_dir_all(folder).map_err(|e| format!("Could not use the folder {}: {e}", folder.display()))?;
+    let part = folder.join(format!("{name}.part"));
+    let target = folder.join(name);
+    let result = (|| {
+        let mut file = BufWriter::new(File::create(&part).map_err(ioerr)?);
+        receive_log(reader, name, &mut file, progress)?;
+        let file = file.into_inner().map_err(|e| e.to_string())?;
+        file.sync_all().map_err(ioerr)?;
+        drop(file);
+        fs::rename(&part, &target).map_err(ioerr)
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+    Ok(target)
+}
+
+fn logs_socket(addr: SocketAddr) -> Result<(TcpStream, BufReader<TcpStream>)> {
+    let sock = socket(addr)?;
+    sock.set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(ioerr)?;
+    let reader = BufReader::with_capacity(1 << 16, sock.try_clone().map_err(ioerr)?);
+    Ok((sock, reader))
+}
+
+fn live_address(state: &Shared) -> Result<SocketAddr> {
+    state
+        .lock()
+        .unwrap()
+        .address
+        .ok_or_else(|| "Connect to the robot first".to_string())
+}
+
+/// LOGLIST's entries, each with `local`: the size of the copy in `folder` (null when there is none).
+fn with_local_sizes(list: &str, folder: Option<&Path>) -> Result<serde_json::Value> {
+    let mut v: serde_json::Value =
+        serde_json::from_str(list).map_err(|_| "The robot sent a log list that does not read".to_string())?;
+    let entries = v
+        .as_array_mut()
+        .ok_or("The robot sent a log list that does not read")?;
+    for e in entries.iter_mut() {
+        let local = e["name"]
+            .as_str()
+            .filter(|n| valid_log_name(n))
+            .and_then(|n| folder.map(|f| f.join(n)))
+            .and_then(|p| p.metadata().ok())
+            .map(|m| m.len());
+        e["local"] = local.into();
+    }
+    Ok(v)
+}
+
+#[tauri::command]
+async fn list_logs(folder: Option<String>, state: State<'_, Shared>) -> Result<serde_json::Value> {
+    let addr = live_address(state.inner())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (mut sock, mut reader) = logs_socket(addr)?;
+        sock.write_all(b"LOGS\n").map_err(ioerr)?;
+        let line = reply_line(&mut reader)?;
+        let list = line
+            .strip_prefix("LOGLIST ")
+            .ok_or_else(|| err_text(&line, "logs"))?;
+        with_local_sizes(list, folder.as_deref().map(Path::new))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Default, Clone, Serialize)]
+struct Download {
+    name: String,
+    received: u64,
+    size: u64,
+    /// running, done, failed
+    state: String,
+    error: String,
+    path: String,
+    #[serde(skip)]
+    cancel: bool,
+}
+
+#[tauri::command]
+fn download_log(name: String, folder: String, state: State<Shared>) -> Result<()> {
+    if !valid_log_name(&name) {
+        return Err("Not a log file name".into());
+    }
+    let addr = live_address(state.inner())?;
+    let shared = state.inner().clone();
+    {
+        let mut s = shared.lock().unwrap();
+        if s.download.as_ref().is_some_and(|d| d.state == "running") {
+            return Err("A download is already running".into());
+        }
+        s.download = Some(Download {
+            name: name.clone(),
+            state: "running".into(),
+            ..Download::default()
+        });
+    }
+    thread::spawn(move || {
+        let result = logs_socket(addr).and_then(|(mut sock, mut reader)| {
+            writeln!(sock, "GETLOG {name}").map_err(ioerr)?;
+            save_log(&mut reader, &name, Path::new(&folder), |received, size| {
+                let mut s = shared.lock().unwrap();
+                match s.download.as_mut() {
+                    Some(d) if d.name == name && !d.cancel => {
+                        d.received = received;
+                        d.size = size;
+                        true
+                    }
+                    _ => false,
+                }
+            })
+        });
+        let mut s = shared.lock().unwrap();
+        if let Some(d) = s.download.as_mut().filter(|d| d.name == name) {
+            match result {
+                Ok(path) => {
+                    d.state = "done".into();
+                    d.path = path.to_string_lossy().into_owned();
+                }
+                Err(e) => {
+                    d.state = "failed".into();
+                    d.error = e;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn download_progress(state: State<Shared>) -> Option<Download> {
+    state.lock().unwrap().download.clone()
+}
+
+#[tauri::command]
+fn cancel_download(state: State<Shared>) {
+    if let Some(d) = state.lock().unwrap().download.as_mut() {
+        d.cancel = true;
+    }
+}
+
+#[tauri::command]
+async fn delete_log(name: String, state: State<'_, Shared>) -> Result<()> {
+    if !valid_log_name(&name) {
+        return Err("Not a log file name".into());
+    }
+    let addr = live_address(state.inner())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (mut sock, mut reader) = logs_socket(addr)?;
+        writeln!(sock, "DELLOG {name}").map_err(ioerr)?;
+        let line = reply_line(&mut reader)?;
+        if line == "OK" || line.starts_with("OK ") {
+            Ok(())
+        } else {
+            Err(err_text(&line, "dellog"))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A downloaded log's bytes for the replay (an ArrayBuffer in the page).
+#[tauri::command]
+async fn read_log(path: String) -> Result<tauri::ipc::Response> {
+    if !path.ends_with(".wpilog") {
+        return Err("Not a .wpilog file".into());
+    }
+    let bytes = tauri::async_runtime::spawn_blocking(move || fs::read(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(ioerr)?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn default_log_folder(app: tauri::AppHandle) -> Result<String> {
+    Ok(app
+        .path()
+        .document_dir()
+        .map_err(|e| e.to_string())?
+        .join("EclipseDashboard")
+        .join("Robot logs")
+        .to_string_lossy()
+        .into_owned())
+}
+
+/// The system's folder picker (no extra plugin): AppleScript on macOS, Windows Forms through PowerShell,
+/// zenity on Linux. None when the user cancels.
+#[tauri::command]
+async fn pick_folder() -> Result<Option<String>> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let output = if cfg!(target_os = "macos") {
+            Command::new("osascript")
+                .args(["-e", "POSIX path of (choose folder with prompt \"Folder for robot logs\")"])
+                .output()
+        } else if cfg!(windows) {
+            Command::new("powershell")
+                .args(["-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; if ($f.ShowDialog() -eq 'OK') { $f.SelectedPath }"])
+                .output()
+        } else {
+            Command::new("zenity")
+                .args(["--file-selection", "--directory", "--title=Folder for robot logs"])
+                .output()
+        }
+        .map_err(|e| format!("No folder picker on this computer ({e}): type the folder instead"))?;
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Ok(if path.is_empty() { None } else { Some(path) })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> Result<()> {
+    fs::create_dir_all(&path).map_err(ioerr)?;
+    open_path(&path).map_err(ioerr)?;
+    Ok(())
+}
+
 /// Saves an exported layout (an AdvantageScope layout file) in Documents/EclipseDashboard/Layouts.
 #[tauri::command]
 fn save_layout(name: String, text: String, app: tauri::AppHandle) -> Result<String> {
@@ -618,7 +946,16 @@ fn main() {
             record,
             open_runs,
             save_layout,
-            open_limelight_web_ui
+            open_limelight_web_ui,
+            list_logs,
+            download_log,
+            download_progress,
+            cancel_download,
+            delete_log,
+            read_log,
+            default_log_folder,
+            pick_folder,
+            open_folder
         ])
         .run(tauri::generate_context!())
         .expect("desktop runtime");
@@ -722,6 +1059,69 @@ mod tests {
         assert!(robot_address("192.168.43.1", 5599).is_ok());
         assert!(robot_address("robot.local", 5599).is_err());
         assert!(robot_address("192.168.43.1", 0).is_err());
+    }
+
+    fn getlog(name: &str, body: &[u8], size: usize) -> Cursor<Vec<u8>> {
+        let mut v = format!("DROPPED 3\nLOGDATA {name} {size}\n").into_bytes();
+        v.extend_from_slice(body);
+        Cursor::new(v)
+    }
+
+    #[test]
+    fn getlog_saves_exactly_size_bytes_and_never_a_partial_file() {
+        let dir = temp_dir("getlog");
+        let name = "2026_12_20__14_03_11__Qual2_TeleOp.wpilog";
+        let body: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        // Exact: the size given, with more bytes after it left unread (line framing resumes).
+        let mut wire = getlog(name, &body, body.len());
+        wire.get_mut().extend_from_slice(b"OK\n");
+        let mut seen = vec![];
+        let path = save_log(&mut wire, name, &dir, |r, s| { seen.push((r, s)); true }).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), body);
+        assert_eq!(seen.first(), Some(&(0, 200_000)));
+        assert_eq!(seen.last(), Some(&(200_000, 200_000)));
+        assert_eq!(read_line(&mut wire, 100).unwrap().as_deref(), Some("OK"));
+        // Cut short: an error, and neither the file nor the .part is left.
+        let other = "2026_12_20__15_00_00__Qual2_Auto.wpilog";
+        let err = save_log(&mut getlog(other, &body[..1000], body.len()), other, &dir, |_, _| true).unwrap_err();
+        assert_eq!(err, "Only 1000 of 200000 bytes arrived: not saved");
+        assert!(!dir.join(other).exists() && !dir.join(format!("{other}.part")).exists());
+        // A cancel is the same.
+        let err = save_log(&mut getlog(other, &body, body.len()), other, &dir, |r, _| r < 65_536).unwrap_err();
+        assert_eq!(err, "Cancelled");
+        assert!(!dir.join(other).exists());
+        // An empty log is a whole file.
+        let empty = "empty.wpilog";
+        assert_eq!(fs::read(save_log(&mut getlog(empty, b"", 0), empty, &dir, |_, _| true).unwrap()).unwrap(), b"");
+        // ERR replies, another name, bad names.
+        let mut refused = Cursor::new(b"ERR unknown no such log: x.wpilog\n".to_vec());
+        assert_eq!(save_log(&mut refused, "x.wpilog", &dir, |_, _| true).unwrap_err(), "The robot has no log of that name (deleted?)");
+        assert!(save_log(&mut getlog("y.wpilog", b"ab", 2), "x.wpilog", &dir, |_, _| true).unwrap_err().contains("another log"));
+        assert!(save_log(&mut getlog("a", b"", 0), "../x.wpilog", &dir, |_, _| true).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn log_names_replies_and_local_copies() {
+        assert!(valid_log_name("2026_12_20__14_03_11__Qual2_TeleOp.wpilog"));
+        for bad in ["", "x.WPILOG", ".hidden.wpilog", "../x.wpilog", "/sdcard/x.wpilog", "a\\b.wpilog", "c:x.wpilog", "a\nb.wpilog"] {
+            assert!(!valid_log_name(bad), "{bad}");
+        }
+        assert_eq!(err_text("ERR busy still recording: x.wpilog", "dellog"), "Still recording: stop the OpMode first");
+        assert_eq!(err_text("ERR busy too many clients", "logs"), "The robot already has 8 connections: close one and retry");
+        assert_eq!(err_text("ERR unknown LOGS", "logs"), "This robot’s diaglib does not list logs (it needs diaglib 1.0)");
+        assert_eq!(err_text("ERR io could not delete x", "dellog"), "The robot could not delete the file");
+        assert_eq!(err_text("ERR weird thing", "dellog"), "The robot refused: thing");
+        let dir = temp_dir("local");
+        fs::write(dir.join("a.wpilog"), b"abc").unwrap();
+        let v = with_local_sizes(r#"[{"name":"a.wpilog","size":5},{"name":"b.wpilog","size":1},{"name":"../c.wpilog"}]"#, Some(&dir)).unwrap();
+        assert_eq!(v[0]["local"], 3);
+        assert!(v[1]["local"].is_null() && v[2]["local"].is_null());
+        assert!(with_local_sizes("nope", None).is_err());
+        let mut r = Cursor::new(b"DROPPED 2\nLOGLIST []\n".to_vec());
+        assert_eq!(reply_line(&mut r).unwrap(), "LOGLIST []");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// The reader and writer threads over a real socket (skipped where the sandbox refuses to bind).

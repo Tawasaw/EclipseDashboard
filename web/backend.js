@@ -8,6 +8,9 @@
 //   disconnect()
 //   record(enabled, port), openRuns(), openLimelight()
 //   saveLayout(name, text) → the path written (Documents/EclipseDashboard/Layouts)
+//   listLogs(folder) → LOGLIST entries + local (size of the copy in folder, or null)
+//   downloadLog(name, folder), downloadProgress() → {name, received, size, state, error, path}, cancelDownload()
+//   deleteLog(name), readLog(path) → ArrayBuffer, defaultLogFolder(), pickFolder() → path or null, openFolder(path)
 window.Backend = (() => {
   if (window.FakeBackend) return window.FakeBackend;
   const tauri = window.__TAURI__?.core;
@@ -23,5 +26,14 @@ window.Backend = (() => {
     openRuns: () => invoke('open_runs'),
     openLimelight: () => invoke('open_limelight_web_ui'),
     saveLayout: (name, text) => invoke('save_layout', {name, text}),
+    listLogs: folder => invoke('list_logs', {folder}),
+    downloadLog: (name, folder) => invoke('download_log', {name, folder}),
+    downloadProgress: () => invoke('download_progress'),
+    cancelDownload: () => invoke('cancel_download'),
+    deleteLog: name => invoke('delete_log', {name}),
+    readLog: path => invoke('read_log', {path}),
+    defaultLogFolder: () => invoke('default_log_folder'),
+    pickFolder: () => invoke('pick_folder'),
+    openFolder: path => invoke('open_folder', {path}),
   };
 })();

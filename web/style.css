@@ -143,3 +143,16 @@ footer{margin-top:22px;border-top:1px solid #cbd7d0;padding-top:14px;font-size:1
 #fieldSources select{font-size:13px;padding:4px 7px;max-width:24ch}
 #replayGraphs .toolbar .upload{padding:6px 10px;font-size:14px}
 #layoutInfo{margin:0 0 8px;font-size:13px;color:#4b6465;overflow-wrap:anywhere}
+#logsCard{grid-column:1/-1}
+#logsFolder{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px}
+#logsFolder label{font-weight:600}
+#logsFolder input{flex:1 1 320px;padding:6px 9px;font-size:13px;font-family:ui-monospace,Menlo,monospace}
+#logsFolder button,#logsCard .heading button,.log-actions button{padding:5px 9px;font-size:13px}
+#logsMessage{margin:6px 0;font-size:13px;overflow-wrap:anywhere}#logsMessage:empty{display:none}
+#logsMessage[data-kind=bad]{color:#993816}#logsMessage[data-kind=ok]{color:#176550}
+#logsTable{margin-top:6px;font-size:13px}#logsTable td,#logsTable th{padding:5px 6px}
+.log-name{font-family:ui-monospace,Menlo,monospace;font-size:12px;overflow-wrap:anywhere}
+.log-actions{display:flex;gap:5px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+.log-actions progress{width:110px}
+.recording-badge{font-size:11px;font-weight:650;color:#8a2a0c;background:#fbe3da;border-radius:4px;padding:1px 5px}
+.confirm{color:#8a2a0c;font-weight:600}

@@ -142,11 +142,16 @@ main:has(#replay:not([hidden])){max-width:none;padding:0 22px 20px}
 #fieldSources select{font-size:13px;padding:4px 7px;max-width:24ch}
 #replayGraphs .toolbar .upload{padding:6px 10px;font-size:14px}
 #layoutInfo{margin:0 0 8px;font-size:13px;color:#4b6465;overflow-wrap:anywhere}
-#logsCard{grid-column:1/-1}
+#logsCard{margin-top:14px;padding:12px 14px}
+#logsCard summary{cursor:pointer;display:flex;align-items:center;gap:10px}
+#logsCard summary::before{content:"▸";font-size:14px;color:#4b6465}#logsCard[open] summary::before{content:"▾"}
+#logsCard summary::-webkit-details-marker{display:none}#logsCard summary h2{margin:0;font-size:18px}
+#logsCount{font-size:13px;color:#4b6465}
+#logsCard[open] #logsFolder{margin-top:10px}
 #logsFolder{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px}
 #logsFolder label{font-weight:600}
 #logsFolder input{flex:1 1 320px;padding:6px 9px;font-size:13px;font-family:ui-monospace,Menlo,monospace}
-#logsFolder button,#logsCard .heading button,.log-actions button{padding:5px 9px;font-size:13px}
+#logsFolder button,.log-actions button{padding:5px 9px;font-size:13px}
 #logsMessage{margin:6px 0;font-size:13px;overflow-wrap:anywhere}#logsMessage:empty{display:none}
 #logsMessage[data-kind=bad]{color:#993816}#logsMessage[data-kind=ok]{color:#176550}
 #logsTable{margin-top:6px;font-size:13px}#logsTable td,#logsTable th{padding:5px 6px}

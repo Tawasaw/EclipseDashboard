@@ -100,6 +100,9 @@ function showRobotLogs() {
   });
   $('logsList').replaceChildren(...rows);
   $('logsTable').hidden = !rows.length;
+  const recording = robotLogs.entries.filter(e => e.recording).length;
+  $('logsCount').textContent = !robotLogs.loaded ? '' : (rows.length === 1 ? '1 log' : rows.length + ' logs') +
+    (recording ? ', ' + recording + ' recording' : '') + (robotLogs.downloading ? ', downloading…' : '');
 }
 
 async function downloadRobotLog(name, partial) {
@@ -155,6 +158,9 @@ async function deleteRobotLog(name) {
   robotLogs.kind = '';
 }
 
+// Closed by default, below the graphs; remembers whether you left it open.
+$('logsCard').open = saved('logsOpen') === '1';
+$('logsCard').ontoggle = () => save('logsOpen', $('logsCard').open ? '1' : '0');
 $('logsRefresh').onclick = () => { logsMessage(''); refreshRobotLogs(); };
 $('logFolder').onchange = () => {
   robotLogs.folder = $('logFolder').value.trim();
